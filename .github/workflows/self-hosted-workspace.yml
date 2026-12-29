@@ -28,17 +28,19 @@ jobs:
           mkdir -p data
           export HOST_UID="$(id -u)" HOST_GID="$(id -g)"
           docker compose up -d --build
-          curl --retry 20 --retry-connrefused --retry-delay 1 -fsS -H 'X-Quiz-Workspace: 1' http://127.0.0.1:4173/api/state
+          curl --retry 20 --retry-all-errors --retry-delay 1 -fsS -H 'X-Quiz-Workspace: 1' http://127.0.0.1:4173/api/state
           test "$(curl -s -o /dev/null -w '%{http_code}' -H 'X-Quiz-Workspace: 1' http://127.0.0.1:4173/api/workspace)" = 404
           docker compose down
           printf 'services:\n  editor:\n    environment:\n      WORKSPACE_PREVIEW: "1"\n' > /tmp/compose-workspace.yml
           docker compose -f compose.yaml -f /tmp/compose-workspace.yml up -d --build
-          curl --retry 20 --retry-connrefused --retry-delay 1 -fsS -H 'X-Quiz-Workspace: 1' http://127.0.0.1:4173/api/workspace
+          curl --retry 20 --retry-all-errors --retry-delay 1 -fsS -H 'X-Quiz-Workspace: 1' http://127.0.0.1:4173/api/workspace
           curl -fsS -H 'X-Quiz-Workspace: 1' -H 'Content-Type: application/json' -d '{"legacyRevision":0}' http://127.0.0.1:4173/api/workspace/migrate
           docker compose -f compose.yaml -f /tmp/compose-workspace.yml restart
-          curl --retry 20 --retry-connrefused --retry-delay 1 -fsS -H 'X-Quiz-Workspace: 1' http://127.0.0.1:4173/api/workspace
+          curl --retry 20 --retry-all-errors --retry-delay 1 -fsS -H 'X-Quiz-Workspace: 1' http://127.0.0.1:4173/api/workspace
           test "$(curl -s -o /dev/null -w '%{http_code}' -H 'X-Quiz-Workspace: 1' -H 'Content-Type: application/json' -X PUT -d '{"revision":0,"current":null,"media":[],"merge":null}' http://127.0.0.1:4173/api/state)" = 409
       - name: Stop temporary Compose stack
         if: always()
         working-directory: self-hosted
-        run: docker compose down --remove-orphans
+        run: |
+          docker compose logs --no-color || true
+          docker compose down --remove-orphans
