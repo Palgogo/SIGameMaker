@@ -1,7 +1,7 @@
 name: Workspace browser client
 on:
   push:
-    branches: [compat/workspace-browser-client, compat/live-board-integration, compat/fast-pack-switch, compat/media-upload-preview, compat/round-management-preview, compat/workspace-reveal-text, compat/linux-release-reveal]
+    branches: [compat/workspace-browser-client, compat/live-board-integration, compat/fast-pack-switch, compat/media-upload-preview, compat/round-management-preview, compat/workspace-reveal-text, compat/linux-release-reveal, compat/linux-release-media-reuse]
     paths: ['self-hosted/**', '.github/workflows/workspace-client.yml']
   pull_request:
     branches: [main, compat/integration-preview, compat/live-board-integration, compat/fast-pack-switch, compat/media-upload-preview, compat/workspace-reveal-text, compat/round-management-preview, compat/linux-release-reveal, compat/linux-release-packaging]

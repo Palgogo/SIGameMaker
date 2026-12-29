@@ -1,7 +1,7 @@
 name: Linux native packages (CD)
 on:
   push:
-    branches: [compat/linux-release-packaging, compat/linux-release-reveal]
+    branches: [compat/linux-release-packaging, compat/linux-release-reveal, compat/linux-release-media-reuse]
     tags: ['v20*']
     paths: ['packaging/linux/**', 'self-hosted/**', 'CHANGELOG.md', '.github/workflows/linux-release.yml']
   pull_request:

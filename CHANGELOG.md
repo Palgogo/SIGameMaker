@@ -18,6 +18,10 @@
   package with pinned bundled Node.js, build metadata and checksums. No
   automatic public exposure, migration or user service activation.
 
+- Reuse an existing image/audio/video step from the same question in its
+  answer reveal through CLI. Same media ID and bytes, distinct step settings,
+  one exported archive entry, no file upload/download required.
+
 Compatibility remains partial: unsupported SIQ inputs require explicit review;
 incomplete drafts are not playable exports. Physical NUC/projector testing
 is separate from browser and Linux package CI. These changes are staged

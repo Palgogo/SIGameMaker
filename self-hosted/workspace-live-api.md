@@ -109,3 +109,19 @@ use the usual pinned draft revision; omitted dryRun means preview.
 ### Visible answer explanation
 
 `insertRevealText` creates a screen text step after the answer marker, enabling custom reveal when needed. It never changes `right` answers or the host-only `showmanComments`. Example: `{"op":"insertRevealText","questionId":"q","value":"Visible explanation","duration":5,"afterStepId":"answer-marker"}`. Optional `duration` (0–35999), `wait` (boolean), `afterStepId` (answer marker or active subsequent step) and `restoreDormant` (explicit true to restore dormant content). Without anchor append at end; dormant reveal is rejected unless explicitly restored. Existing reveal text can be revised with `setStep`.
+
+### Reuse an existing media reference
+`reuseMedia` takes `questionId`, `fromStepId` (an active image/audio/video
+step in that same question) and destination `role` (`question` or `answer`).
+Optional `afterStepId`, `restoreDormant`, `duration`, `wait` and image
+`caption` have the same insertion rules as `insertMedia`. Defaults are
+a new step with duration 0, wait true and no new caption; source settings
+remain unchanged. The new step has a fresh deterministic ID but exactly the
+same media ID, basename, kind and existing immutable blob hash. No local
+file, upload, download, or new media-index entry is needed. A shared
+archive path is emitted once in the SIQ ZIP and optional manifest, referenced
+by both scenario roles. Existing imported container bytes are not reinterpreted.
+The server verifies the stored blob SHA before both preview and execution;
+missing/corrupt blobs fail closed. `mediaReuses` reports the verified source;
+reuses never appear in `mediaUploads`. Pinned revisions and retained history
+apply normally. Cross-question/cross-draft references are not accepted here.

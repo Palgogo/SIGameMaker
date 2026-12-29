@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {mkdtemp,readFile,readdir,rm} from 'node:fs/promises';
+import {mkdtemp,readFile,readdir,rm,writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join,dirname} from 'node:path';
 import {fileURLToPath} from 'node:url';
@@ -37,7 +37,7 @@ async function json(url,method='GET',body,status=200){
 }
 const question={id:'q',type:'simple',price:100,answer:'Neutral answer',alternatives:'',wrong:'',source:'',comment:'',steps:[
  {id:'clue',type:'text',value:'Neutral clue',duration:0,wait:true},{id:'timer',type:'answer',duration:0,wait:true}]};
-const pack={id:'pack',name:'Neutral media',author:'',description:'',difficulty:0,language:'ru-RU',rounds:[{id:'r',name:'Round',type:'standard',themes:[{id:'t',name:'Theme',questions:[question]}]}]};
+const pack={id:'pack',name:'Neutral media',author:'',description:'',difficulty:0,language:'ru-RU',siqMetadata:{fileManifest:true},rounds:[{id:'r',name:'Round',type:'standard',themes:[{id:'t',name:'Theme',questions:[question]}]}]};
 const qOf=doc=>doc.current.rounds[0].themes[0].questions[0];
 async function upload(f){assert.equal((await req('/api/blob/'+f.descriptor.sha256,{method:'PUT',body:f.bytes})).status,200);}
 async function exportFiles(url,revision){const response=await req(url+'/export?revision='+revision);assert.equal(response.status,200);return unzipSync(new Uint8Array(await response.arrayBuffer()));}
@@ -91,6 +91,44 @@ try{
  assert.deepEqual((await json(url)).current,replaced.current);
  const undone=await json(url+'/restore','POST',{revision:3,restoreRevision:2,dryRun:false});assert.equal(undone.revision,4);assert.deepEqual(undone.current,saved.current);assert.deepEqual(undone.media,saved.media);
  assertExport(await exportFiles(url,4),media);
- await stop();await start();assert.equal((await json(url)).revision,4);assertExport(await exportFiles(url,4),media);
+ // Reuse question media in the answer without a new media index entry or blob.
+ const reuseOps=[0,2,4].map(i=>({op:'reuseMedia',questionId:'q',fromStepId:saved.changes[i].stepId,role:'answer',duration:3,wait:false,...(i===0?{caption:'Reuse caption'}:{})}));
+ const currentBefore=await json(url),blobNames=await readdir(join(data,'blobs'));
+ const rp=await json(url+'/apply','POST',{revision:4,operations:reuseOps});
+ assert.equal(rp.dryRun,true);assert.equal(rp.revision,4);assert.deepEqual(await json(url),currentBefore);
+ assert.equal(rp.mediaUploads,undefined);assert.equal(rp.mediaReuses.length,3);assert.ok(rp.mediaReuses.every(x=>x.reuse&&x.present));
+ const rc=await json(url+'/apply','POST',{revision:4,operations:reuseOps,dryRun:false});
+ assert.equal(rc.revision,5);assert.deepEqual(rc.changes,rp.changes);assert.deepEqual(rc.media,currentBefore.media);
+ assert.deepEqual(await readdir(join(data,'blobs')),blobNames);
+ for(const ch of rc.changes){
+  const source=qOf(currentBefore).steps.find(s=>s.id===ch.sourceStepId),actual=qOf(rc).steps.find(s=>s.id===ch.sourceStepId);
+  assert.deepEqual(actual,source);assert.notEqual(ch.stepId,source.id);assert.equal(ch.after.mediaId,source.mediaId);
+  assert.equal(ch.after.filename,source.filename);assert.equal(ch.after.duration,3);assert.equal(ch.after.wait,false);
+ }
+ const reuseFiles=await exportFiles(url,5),reuseXML=strFromU8(reuseFiles['content.xml']);
+ assert.equal(Object.keys(reuseFiles).filter(n=>/^(Images|Audio|Video)\//.test(n)).length,6);
+ for(const ch of rc.changes){
+  const ext=ch.after.filename.split('.').at(-1),name=ch.after.mediaId+'.'+ext;
+  const entry=({image:'Images',audio:'Audio',video:'Video'})[ch.after.type]+'/'+name;
+  assert.equal(sha(reuseFiles[entry]),ch.media.sha256);
+  assert.equal(reuseXML.split('>'+name+'</item>').length-1,2,'same ZIP file is referenced in both question and answer');
+  assert.equal(reuseXML.split('name="'+entry+'"').length-1,1,'manifest hashes shared entry once');
+ }
+ assert.ok(reuseXML.includes('Reuse caption'));
+ await json(url+'/apply','POST',{revision:4,operations:reuseOps,dryRun:false},409);
+ await json(url+'/apply','POST',{revision:5,operations:[{...reuseOps[0],fromStepId:'missing'}]},404);
+ await json(url+'/apply','POST',{revision:5,operations:[{...reuseOps[0],fromStepId:'clue'}]},400);
+ await json(url+'/apply','POST',{revision:5,operations:[{...reuseOps[0],afterStepId:'clue'}]},400);
+ const corruptFile=join(data,'blobs',media[0].descriptor.sha256),corrupt=Buffer.from(media[0].bytes);corrupt[0]^=255;
+ await writeFile(corruptFile,corrupt);
+ assert.equal((await json(url+'/apply','POST',{revision:5,operations:[reuseOps[0]]},409)).code,'media_corrupt');
+ await writeFile(corruptFile,media[0].bytes);
+ await rm(corruptFile);
+ assert.equal((await json(url+'/apply','POST',{revision:5,operations:[reuseOps[0]],dryRun:false},404)).code,'missing_media');
+ await writeFile(corruptFile,media[0].bytes);
+ assert.equal((await json(url)).revision,5);
+ await stop();await start();assert.equal((await json(url)).revision,5);assertExport(await exportFiles(url,5),media);
+ const reuseUndo=await json(url+'/restore','POST',{revision:5,restoreRevision:4,dryRun:false});assert.deepEqual(reuseUndo.current,currentBefore.current);assert.deepEqual(reuseUndo.media,currentBefore.media);
+
  console.log('PASS: real PNG/AVIF WAV/Opus MP4/WebM in both scenario roles, dry-run no blob/draft writes, exact hashes, atomic insert/replace, stable IDs/timing, invalid/stale conflicts and undo/restart');
 }finally{await stop();await rm(data,{recursive:true,force:true});await rm(fixtures,{recursive:true,force:true});}

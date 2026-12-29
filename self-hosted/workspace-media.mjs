@@ -5,6 +5,7 @@ import {pointImage,pointAnswerError} from './web/point.js';
 
 export const MAX_WORKSPACE_MEDIA=100*1024*1024;
 const sha=/^[a-f0-9]{64}$/;
+const safeFilename=filename=>!(typeof filename!=='string'||filename.length>255||!filename.trim()||/[\\/\u0000-\u001f\u007f-\u009f]/.test(filename)||filename==='.'||filename==='..');
 export function parseMediaDescriptor(value,fail){
  if(!value||typeof value!=='object'||Array.isArray(value)||Object.keys(value).length!==4||
     !['sha256','bytes','filename','kind'].every(k=>Object.hasOwn(value,k)))
@@ -12,7 +13,7 @@ export function parseMediaDescriptor(value,fail){
  const {sha256,bytes,filename,kind}=value;
  if(typeof sha256!=='string'||sha256.length!==64||!sha.test(sha256))fail('invalid_field','Media SHA-256 must be lowercase hex');
  if(!Number.isSafeInteger(bytes)||bytes<1||bytes>MAX_WORKSPACE_MEDIA)fail('invalid_field','Media must be 1 byte to 100 MiB');
- if(typeof filename!=='string'||filename.length>255||!filename.trim()||/[\\/\u0000-\u001f\u007f-\u009f]/.test(filename)||filename==='.'||filename==='..')
+ if(!safeFilename(filename))
   fail('invalid_field','Media filename must be a basename without controls');
  const mime=mediaMime(kind,filename);
  if(!mime)fail('unsupported_media_format','Unsupported media extension for requested image/audio/video kind');
@@ -64,16 +65,27 @@ export function matchesMediaSignature(descriptor,header){
 }
 
 export function editMediaOperation({operation,question,doc,media,allocate,operationIndex,fail,visitMediaIds}){
- const descriptor=parseMediaDescriptor(operation.media,fail);
+ const reuse=operation.op==='reuseMedia';
  if(questionType(question)==='secretNoQuestion')fail('invalid_field','No-question secret does not have a media scenario');
  if(!Array.isArray(question.steps)||question.steps.filter(s=>s.type==='answer').length!==1)fail('invalid_model','Media edit needs exactly one answer marker');
+ let sourceStep=null,descriptor;
+ if(reuse){
+  if(typeof operation.fromStepId!=='string'||!operation.fromStepId)fail('invalid_field','Reuse requires an active media step ID');
+  sourceStep=question.steps.find(s=>s.id===operation.fromStepId);
+  if(!sourceStep)fail('not_found','Source media step is not active in this question',404);
+  if(!['image','audio','video'].includes(sourceStep.type)||!sourceStep.mediaId)fail('invalid_field','Source step does not contain existing media');
+  const ref=media.get(sourceStep.mediaId),filename=sourceStep.filename;
+  if(!ref)fail('missing_media','Source media is missing from this draft',409);
+  if(!safeFilename(filename))fail('invalid_field','Existing media filename must be a safe basename');
+  descriptor={reuse:true,sourceStepId:sourceStep.id,mediaId:sourceStep.mediaId,sha256:ref.__quizBlob,filename,kind:sourceStep.type,mime:ref.type};
+ }else descriptor=parseMediaDescriptor(operation.media,fail);
  let marker=question.steps.findIndex(s=>s.type==='answer');
  const beforeMode=revealMode(question);
  const roleOf=index=>index<marker?'question':index>marker?'answer':null;
  const fresh=(kind,old)=>allocate(operationIndex,kind,doc.id,doc.revision,old);
- const mediaId=fresh('media',descriptor.sha256);
+ const mediaId=reuse?sourceStep.mediaId:fresh('media',descriptor.sha256);
  let step,role,before=null,previousMediaId=null;
- if(operation.op==='insertMedia'){
+ if(operation.op==='insertMedia'||reuse){
   role=operation.role;
   if(!['question','answer'].includes(role))fail('invalid_field','Insert requires question or answer role');
   if(Object.hasOwn(operation,'restoreDormant')&&typeof operation.restoreDormant!=='boolean')fail('invalid_field','restoreDormant must be boolean');
@@ -126,7 +138,7 @@ export function editMediaOperation({operation,question,doc,media,allocate,operat
   step.mediaId=mediaId;step.filename=descriptor.filename;step.value='';
  }
  if(question.answerType==='point'&&pointAnswerError(question))fail('invalid_field','Media operation would invalidate point answer');
- media.set(mediaId,{__quizBlob:descriptor.sha256,type:descriptor.mime});
+ if(!reuse)media.set(mediaId,{__quizBlob:descriptor.sha256,type:descriptor.mime});
  let removedMediaId=null;
  if(previousMediaId&&previousMediaId!==mediaId){
   let retained=false;visitMediaIds(doc.current,(_value,id)=>{if(id===previousMediaId)retained=true;});
@@ -134,6 +146,7 @@ export function editMediaOperation({operation,question,doc,media,allocate,operat
  }
  return {descriptor,change:{op:operation.op,questionId:question.id,stepId:step.id,role,
   before,after:structuredClone(step),previousMediaId,removedMediaId,
-  media:{id:mediaId,sha256:descriptor.sha256,bytes:descriptor.bytes,filename:descriptor.filename,mime:descriptor.mime},
+  ...(reuse?{sourceStepId:sourceStep.id,reused:true}:{}),
+  media:{id:mediaId,sha256:descriptor.sha256,...(reuse?{}:{bytes:descriptor.bytes}),filename:descriptor.filename,mime:descriptor.mime},
   revealModeBefore:beforeMode,revealModeAfter:revealMode(question),restoredDormant:beforeMode!=='custom'&&!!operation.restoreDormant}};
 }

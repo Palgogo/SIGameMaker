@@ -577,16 +577,19 @@ export class WorkspaceStore {
         // Omitted dryRun is a safe preview. Only explicit false publishes.
         const dryRun = input.dryRun !== false;
         const doc = {id, ...fields, revision: dryRun ? target.revision : this.#nextRevision(target.revision)};
-        const mediaUploads=[],allowMissingBlobs=new Set();
+        const mediaUploads=[],mediaReuses=[],allowMissingBlobs=new Set();
         for(const descriptor of result.mediaInputs??[]){
             try{
                 const present=await this.#verifyMediaInput(descriptor,{dryRun});
                 if(!present){if(!dryRun)throw workspaceError(409,'Upload required before execute','media_upload_required');allowMissingBlobs.add(descriptor.sha256);}
-                mediaUploads.push({...descriptor,present});
+                if(descriptor.reuse){
+                    if(!present)throw workspaceError(409,'Existing media blob is unavailable','missing_media');
+                    mediaReuses.push({...descriptor,present:true});
+                }else mediaUploads.push({...descriptor,present});
             }catch(error){if(error.status)error.operationIndex=descriptor.operationIndex;throw error;}
         }
         await this.#validate(doc,{verifyOriginalHash:false,allowMissingBlobs});
         if (!dryRun) await this.#commitDoc(doc);
-        return {...doc, changes: result.changes ?? [], dryRun,...(mediaUploads.length?{mediaUploads}:{})};
+        return {...doc, changes: result.changes ?? [], dryRun,...(mediaUploads.length?{mediaUploads}:{}),...(mediaReuses.length?{mediaReuses}:{})};
     }
 }

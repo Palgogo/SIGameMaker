@@ -1,7 +1,7 @@
 name: Self-hosted workspace storage
 on:
   push:
-    branches: [editor/workspace-storage-preview, editor/original-archive-preview, compat/integration-preview, compat/live-workspace-backend, compat/live-board-integration, compat/media-upload-preview, compat/round-management-preview, compat/workspace-reveal-text, compat/linux-release-reveal]
+    branches: [editor/workspace-storage-preview, editor/original-archive-preview, compat/integration-preview, compat/live-workspace-backend, compat/live-board-integration, compat/media-upload-preview, compat/round-management-preview, compat/workspace-reveal-text, compat/linux-release-reveal, compat/linux-release-media-reuse]
     paths: ['self-hosted/**', '.github/workflows/self-hosted-workspace.yml']
   pull_request:
     branches: [main, editor/workspace-storage-preview, compat/integration-preview, compat/fast-pack-switch, compat/media-upload-preview, compat/workspace-reveal-text, compat/round-management-preview, compat/linux-release-reveal, compat/linux-release-packaging]

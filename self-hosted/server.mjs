@@ -88,11 +88,14 @@ async function verifyMediaBlob(key,{allowMissing=false}={}){
 // A dry-run may reference local data not uploaded yet. It remains
 // advisory until the exact SHA/size/container is verified at execute.
 async function verifyMediaInput(descriptor,{dryRun=false}={}){
- const blob=await verifyMediaBlob(descriptor.sha256,{allowMissing:true});
+ const blob=await verifyMediaBlob(descriptor.sha256,{allowMissing:!descriptor.reuse});
  if(!blob){
   if(dryRun)return false;
   throw workspaceError(409,'Upload verified media blob before executing plan','media_upload_required');
  }
+ // Reuse is an existing trusted reference, not another file import.
+ // Keep unusual imported containers/types unchanged; exact stored hash is mandatory.
+ if(descriptor.reuse)return true;
  if(blob.size!==descriptor.bytes)throw workspaceError(409,'Media byte length does not match descriptor','media_corrupt');
  const file=await fs.open(blob.file,'r');
  try{

@@ -515,7 +515,7 @@ const OP_FIELDS={
   copyTheme:['sourceDraftId','sourceRevision','themeId','targetRoundId'],
   copyRound:['sourceDraftId','sourceRevision','roundId'],
   setPack:['packId','fields'],setTheme:['themeId','fields'],setRound:['roundId','fields'],
-  insertMedia:['questionId','role','media'],replaceMedia:['questionId','stepId','media'],
+  insertMedia:['questionId','role','media'],replaceMedia:['questionId','stepId','media'],reuseMedia:['questionId','fromStepId','role'],
   createRound:['name','type'],deleteRound:['roundId'],
   insertRevealText:['questionId','value'],
 };
@@ -535,9 +535,9 @@ export function applyWorkspaceOperations({target,operations,getDraft}){
   for(const [operationIndex,operation] of operations.entries()){
     try{
       if(!record(operation)||typeof operation.op!=='string'||!own(OP_FIELDS,operation.op))fail('invalid_operation','Unsupported operation');
-      exactKeys(operation,['op',...OP_FIELDS[operation.op]],operation.op==='insertMedia'?['afterStepId','restoreDormant','duration','wait','caption']:operation.op==='replaceMedia'?['role']:operation.op==='insertRevealText'?['afterStepId','restoreDormant','duration','wait']:[]);
+      exactKeys(operation,['op',...OP_FIELDS[operation.op]],['insertMedia','reuseMedia'].includes(operation.op)?['afterStepId','restoreDormant','duration','wait','caption']:operation.op==='replaceMedia'?['role']:operation.op==='insertRevealText'?['afterStepId','restoreDormant','duration','wait']:[]);
       let change;
-      if(['insertMedia','replaceMedia'].includes(operation.op)){
+      if(['insertMedia','replaceMedia','reuseMedia'].includes(operation.op)){
         const {question}=lookup(index.questions,operation.questionId,'question');
         const result=editMediaOperation({operation,question,doc:working,media,allocate,operationIndex,fail,visitMediaIds});
         change=result.change;mediaInputs.push({...result.descriptor,operationIndex});
