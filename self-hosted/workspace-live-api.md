@@ -105,3 +105,7 @@ of media IDs unreferenced after deletion. No content-addressed blobs or media
 index entries are deleted; prior revisions remain restorable. The last round
 may be removed as an incomplete draft, just like the editor. All operations
 use the usual pinned draft revision; omitted dryRun means preview.
+
+### Visible answer explanation
+
+`insertRevealText` creates a screen text step after the answer marker, enabling custom reveal when needed. It never changes `right` answers or the host-only `showmanComments`. Example: `{"op":"insertRevealText","questionId":"q","value":"Visible explanation","duration":5,"afterStepId":"answer-marker"}`. Optional `duration` (0–35999), `wait` (boolean), `afterStepId` (answer marker or active subsequent step) and `restoreDormant` (explicit true to restore dormant content). Without anchor append at end; dormant reveal is rejected unless explicitly restored. Existing reveal text can be revised with `setStep`.

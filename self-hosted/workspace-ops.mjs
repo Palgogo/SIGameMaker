@@ -6,6 +6,7 @@ import {answerFormat,catSettings,catSettingsError,isAnswerInteger,questionType,q
 import {pointAnswerError,pointImage} from './web/point.js';
 import {priceSettings,roundMultiplier} from './web/pricing.js';
 import {editMediaOperation} from './workspace-media.mjs';
+import {revealMode,setRevealMode} from './web/scenario.js';
 
 const MAX_OPS=128, MAX_TEXT=1024*1024, MAX_ID=256;
 const SHA256=/^[a-f0-9]{64}$/, ROUND_TYPES=['standard','interlude','final'];
@@ -412,6 +413,38 @@ function patchStep(index,operation){
   if(step.type==='image'&&step.caption?.trim()&&step.duration===1)fail('invalid_field','A captioned image needs at least two seconds or zero for default timing');
   return {op:operation.op,questionId:question.id,stepId:step.id,fields:diff(before,step)};
 }
+// A visible answer explanation is independent of right answers and host notes.
+function insertRevealText({target,index,operation,operationIndex,allocate}){
+  const {question,round}=lookup(index.questions,operation.questionId,'question');
+  if(questionType(question)==='secretNoQuestion')fail('invalid_field','No-question secret has no exported scenario');
+  if(!Array.isArray(question.steps)||question.steps.filter(s=>s.type==='answer').length!==1)
+    fail('invalid_model','Reveal text requires exactly one answer marker');
+  requireText(operation.value,'value');
+  if(!operation.value.trim())fail('invalid_field','Reveal text must not be empty');
+  if(own(operation,'duration')&&!validDuration(operation.duration))fail('invalid_field','Invalid text duration');
+  if(own(operation,'wait')&&typeof operation.wait!=='boolean')fail('invalid_field','wait must be boolean');
+  if(own(operation,'restoreDormant')&&typeof operation.restoreDormant!=='boolean')fail('invalid_field','restoreDormant must be boolean');
+  const beforeMode=revealMode(question);
+  if(beforeMode!=='custom'){
+    if(question.customRevealSteps?.length&&!operation.restoreDormant)
+      fail('incompatible_reveal','Custom reveal is dormant; explicitly choose restoreDormant to restore it before inserting',409);
+    setRevealMode(question,'custom');
+  }
+  const marker=question.steps.findIndex(s=>s.type==='answer');
+  let at=question.steps.length;
+  if(own(operation,'afterStepId')){
+    requireId(operation.afterStepId,'afterStepId');
+    const anchor=question.steps.findIndex(s=>s.id===operation.afterStepId);
+    if(anchor<0)fail('not_found','Insertion anchor is not an active step in this question',404);
+    if(anchor<marker)fail('invalid_field','Insertion anchor must be the answer marker or active reveal step');
+    at=anchor+1;
+  }
+  const step={id:allocate(operationIndex,'step',target.id,target.revision,operation.value),type:'text',value:operation.value,duration:operation.duration??0,wait:operation.wait??true};
+  question.steps.splice(at,0,step);
+  if(question.answerType==='point'&&pointAnswerError(question))fail('invalid_field','Reveal text would invalidate point answer');
+  validateQuestionContext(question,round);
+  return {op:operation.op,questionId:question.id,stepId:step.id,role:'answer',after:clone(step),revealModeBefore:beforeMode,revealModeAfter:revealMode(question)};
+}
 function patchAnswerDuration(index,operation){
   const {question}=lookup(index.questions,operation.questionId,'question');
   if(questionType(question)==='secretNoQuestion')fail('invalid_field','No-question secret has no answer timer');
@@ -484,6 +517,7 @@ const OP_FIELDS={
   setPack:['packId','fields'],setTheme:['themeId','fields'],setRound:['roundId','fields'],
   insertMedia:['questionId','role','media'],replaceMedia:['questionId','stepId','media'],
   createRound:['name','type'],deleteRound:['roundId'],
+  insertRevealText:['questionId','value'],
 };
 /** Return a proposed target doc and private changes, without I/O.
  * @param {{target: object, operations: object[], getDraft: (id:string)=>object|null}} args
@@ -501,12 +535,15 @@ export function applyWorkspaceOperations({target,operations,getDraft}){
   for(const [operationIndex,operation] of operations.entries()){
     try{
       if(!record(operation)||typeof operation.op!=='string'||!own(OP_FIELDS,operation.op))fail('invalid_operation','Unsupported operation');
-      exactKeys(operation,['op',...OP_FIELDS[operation.op]],operation.op==='insertMedia'?['afterStepId','restoreDormant','duration','wait','caption']:operation.op==='replaceMedia'?['role']:[]);
+      exactKeys(operation,['op',...OP_FIELDS[operation.op]],operation.op==='insertMedia'?['afterStepId','restoreDormant','duration','wait','caption']:operation.op==='replaceMedia'?['role']:operation.op==='insertRevealText'?['afterStepId','restoreDormant','duration','wait']:[]);
       let change;
       if(['insertMedia','replaceMedia'].includes(operation.op)){
         const {question}=lookup(index.questions,operation.questionId,'question');
         const result=editMediaOperation({operation,question,doc:working,media,allocate,operationIndex,fail,visitMediaIds});
         change=result.change;mediaInputs.push({...result.descriptor,operationIndex});
+        index=indexPack(working.current);
+      }else if(operation.op==='insertRevealText'){
+        change=insertRevealText({target:working,index,operation,operationIndex,allocate});
         index=indexPack(working.current);
       }else if(['createRound','deleteRound'].includes(operation.op)){
         change=manageRound({target:working,index,media,operation,operationIndex,allocate});

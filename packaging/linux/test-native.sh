@@ -9,6 +9,8 @@ expected="$3"
 bin="${SIGAMEMAKER_TEST_BIN:-sigamemaker}"
 base="http://127.0.0.1:$SIGAMEMAKER_PORT"
 header='X-Quiz-Workspace: 1'
+prefix="$(dirname -- "$(dirname -- "$(readlink -f -- "$(command -v "$bin")")")")"
+runtime="$prefix/lib/sigamemaker/runtime/bin/node"
 mkdir -p "$1"
 test "$("$bin" --version)" = "$expected"
 "$bin" --build-info | grep -q '"source_sha"'
@@ -40,12 +42,21 @@ if [[ $phase == initialize ]]; then
  grep -q '"migrated":false' "$1/catalog.json"
  curl -fsS -H "$header" -H 'Content-Type: application/json' -d '{"legacyRevision":0}' "$base/api/workspace/migrate" >"$1/migration.json"
  curl -fsS -H "$header" -H 'Content-Type: application/json' -d '{"name":"Packaging test","current":{"id":"pack","name":"Packaging test","author":"","description":"","difficulty":0,"language":"en-US","rounds":[{"id":"round","name":"Round","type":"standard","themes":[{"id":"theme","name":"Theme","questions":[{"id":"question","type":"simple","price":100,"answer":"Neutral answer","alternatives":"","wrong":"","source":"","comment":"","steps":[{"id":"clue","type":"text","value":"Neutral clue","duration":0,"wait":true},{"id":"timer","type":"answer","duration":0,"wait":true}]}]}]}]},"media":[],"merge":null}' "$base/api/workspace/drafts" >"$1/draft.json"
+ id="$("$runtime" -p 'JSON.parse(require("fs").readFileSync(process.argv[1])).id' "$1/draft.json")"
+ rev="$("$runtime" -p 'JSON.parse(require("fs").readFileSync(process.argv[1])).revision' "$1/draft.json")"
+ payload="{\"revision\":$rev,\"operations\":[{\"op\":\"insertRevealText\",\"questionId\":\"question\",\"value\":\"Neutral visible explanation\"}],\"dryRun\":false}"
+ curl -fsS -H "$header" -H 'Content-Type: application/json' -d "$payload" "$base/api/workspace/drafts/$id/apply" >"$1/reveal.json"
+ grep -q 'Neutral visible explanation' "$1/reveal.json"
+
 else
  grep -q '"migrated":true' "$1/catalog.json"
  grep -q 'Packaging test' "$1/catalog.json"
  cmp "$1/offline/sentinel" "$SIGAMEMAKER_DATA_DIR/sentinel"
 fi
 grep -q 'Packaging test' <(curl -fsS -H "$header" "$base/api/workspace")
+id="$("$runtime" -p 'JSON.parse(require("fs").readFileSync(process.argv[1])).id' "$1/draft.json")"
+curl -fsS -H "$header" "$base/api/workspace/drafts/$id" >"$1/live-draft.json"
+"$runtime" -e 'const q=JSON.parse(require("fs").readFileSync(process.argv[1])).current.rounds[0].themes[0].questions[0]; if(q.answer!=="Neutral answer"||q.steps.at(-1).value!=="Neutral visible explanation"||q.revealMode!=="custom")process.exit(1)' "$1/live-draft.json"
 kill "$pid"; wait "$pid" || true
 trap - EXIT
 test -f "$SIGAMEMAKER_DATA_DIR/workspace.json"
