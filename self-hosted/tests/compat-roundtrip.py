@@ -8,7 +8,8 @@ NS='https://github.com/VladimirKhil/SI/blob/master/assets/siq_5.xsd'
 N={'s':NS}
 SCHEMA=E.XMLSchema(E.parse(os.environ['SIQ_V5_XSD']))
 PNG=base64.b64decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScL6WQAAAABJRU5ErkJggg==')
-XML=f'''<package xmlns="{NS}" name="Neutral" id="neutral" version="5" date="2000-01-02" restriction="18+" publisher="Example" difficulty="0" language="en-US" generator="Fixture" contactUri="https://example.invalid" logo="@logo.png"><tags><tag>test</tag></tags><info><authors><author>Alpha</author><author>Beta</author></authors><sources><source>source</source></sources><comments>description</comments><showmanComments>presenter</showmanComments><extension>extension</extension></info><rounds><round name="Round" type="standard"><themes><theme name="Theme"><questions><question price="175" type="simple"><params><param name="question" type="content"><item type="image" isRef="True" waitForFinish="False" duration="00:00:04">picture.png</item><item type="text" waitForFinish="True" duration="00:00:04">Caption</item></param><param name="answerDuration">7</param><param name="answer" type="content"><item type="image" isRef="True" waitForFinish="True" duration="00:00:03" placement="screen">picture.png</item></param></params><right><answer>Primary</answer><answer>Alternative first
+XML=f'''<package xmlns="{NS}" name="Neutral" id="neutral" version="5" date="2000-01-02" restriction="18+" publisher="Example" difficulty="0" language="en-US" generator="Fixture" contactUri="https://example.invalid" logo="@logo.png"><tags><tag>test</tag></tags><info><authors><author>Alpha</author><author>Beta</author></authors><sources><source>source</source></sources><comments>description</comments><showmanComments>presenter</showmanComments><extension>extension</extension></info><rounds><round name="Round" type="standard"><themes><theme name="Theme"><questions><question price="175" type="simple"><params><param name="question" type="content"><item type="image" isRef="True" waitForFinish="False" duration="00:00:04">picture.png</item><item type="text" waitForFinish="True" duration="00:00:04">Caption</item></param><param name="answerDuration">7</param><param name="answer" type="content"><item type="image" isRef="True" waitForFinish="True" duration="00:00:03" placement="screen">picture.png</item></param></params><right><answer>Primary</answer><answer>
+Alternative first
 Alternative second</answer><answer>  alternative whitespace  </answer></right><wrong><answer>Wrong first
 Wrong second</answer><answer>  wrong whitespace  </answer></wrong></question></questions></theme></themes></round></rounds></package>'''
 PRICING={"version":1,"pricing":{"basePrice":140,"priceStep":35,"questions":3,"multiplyPrices":False},"rounds":[{"name":"Round","type":"interlude","questionPrice":175,"priceMultiplier":3}]}
@@ -79,17 +80,22 @@ with tempfile.TemporaryDirectory() as d:
             page.locator('[data-action="home"]').last.click()
             page.once('dialog',lambda dialog:dialog.accept())
             opening(page,two,'Edited primary')
-            if not page.locator('[data-answer-field="alternatives"][data-index="0"]').is_visible():
+            if not page.locator('[data-action="answer-entry-edit"][data-answer-field="alternatives"][data-index="0"]').is_visible():
                 page.locator('[data-action="toggle-answer-extra"]').click()
-            page.locator('[data-answer-field="alternatives"][data-index="0"]').click()
-            expect(page.locator('#answer-entry-input')).to_have_value('Alternative first\nAlternative second')
+            page.locator('[data-action="answer-entry-edit"][data-answer-field="alternatives"][data-index="0"]').click()
+            expect(page.locator('#answer-entry-input')).to_have_value('\nAlternative first\nAlternative second')
+            page.locator('#answer-entry-form button[type=submit]').click()
+            expect(page.locator('#answer-entry-form')).not_to_be_visible()
+            unchanged=d/'unchanged.siq';download(page,unchanged)
+            assert projection(unchanged)==projection(three)
+            page.locator('[data-action="answer-entry-edit"][data-answer-field="alternatives"][data-index="0"]').click()
             page.locator('#answer-entry-input').fill('Edited alternative\nTwo lines')
             page.locator('#answer-entry-form button[type=submit]').click()
             expect(page.locator('#answer-entry-form')).not_to_be_visible()
             expect(page.locator('#save-status')).to_have_text('Сохранено на NUC',timeout=20000)
             four=d/'four.siq';download(page,four)
             expected4=projection(three)
-            assert projection(four)==(expected4[0].replace(b'Alternative first\nAlternative second',b'Edited alternative\nTwo lines'),*expected4[1:])
+            assert projection(four)==(expected4[0].replace(b'\nAlternative first\nAlternative second',b'Edited alternative\nTwo lines'),*expected4[1:])
             # Unsupported HTML is explicitly diagnosed; the source and saved draft remain intact.
             page.locator('[data-action="home"]').last.click()
             page.locator('#import-file').set_input_files(str(bad))

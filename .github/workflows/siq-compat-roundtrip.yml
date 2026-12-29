@@ -18,16 +18,10 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - uses: actions/checkout@v4
-        with:
-          repository: VladimirKhil/SI
-          ref: d6db5a1aa6f548cb0ed2bb0a0f1b7843b39
-          path: official-format
-          sparse-checkout: |
-            assets/siq_5.xsd
-          sparse-checkout-cone-mode: false
+      - name: Verify vendored schema against pinned upstream revision
+        run: echo '9147675fbadd46ff27b8cc9b8f9475c2996eca33b6e483abf17d023bef420149  si-studio/docs/siq_5.xsd' | sha256sum -c -
       - run: pip install 'playwright==1.51.0' 'lxml==5.3.2'
       - run: python -m playwright install --with-deps chromium
       - run: python self-hosted/tests/compat-roundtrip.py
         env:
-          SIQ_V5_XSD: official-format/assets/siq_5.xsd
+          SIQ_V5_XSD: si-studio/docs/siq_5.xsd

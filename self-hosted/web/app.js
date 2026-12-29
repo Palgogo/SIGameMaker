@@ -294,7 +294,7 @@ function answerEntryPopup(anchor,edit=false){
  const entries=questionAnswerEntries(q,field),index=edit?Number(anchor.dataset.index):null,after=anchor.hasAttribute('data-after')?Number(anchor.dataset.after):null;
  if(edit&&(!Number.isInteger(index)||index<0||index>=entries.length))return;
  dialog(edit?'Изменить ответ':field==='alternatives'?'Добавить верную формулировку':'Добавить неверный ответ',`<form id="answer-entry-form" class="studio-answer-entry-form" data-question="${q.id}" data-answer-field="${field}" ${index===null?'':`data-index="${index}"`} ${after===null?'':`data-after="${after}"`}><label for="answer-entry-input">${field==='alternatives'?'Верная формулировка':'Неверный ответ'}</label><textarea id="answer-entry-input" name="text" placeholder="Введите ответ" required autocomplete="off">${e(edit?entries[index]:'')}</textarea><div class="dialog-footer">${edit?btn('answer-entry-delete',icon('trash')+' Удалить','studio-answer-entry-delete'):''}${btn('save-answer-entry',edit?'Сохранить':'Добавить','primary','type="submit"')}</div></form>`,'',anchor);
- const form=$('#answer-entry-form');form.dataset.original=JSON.stringify(questionAnswerEntries(q,field));$('#dialog').classList.add('studio-answer-entry-dialog');positionSettings();
+ const form=$('#answer-entry-form');form.elements.text.value=edit?entries[index]:'';form.dataset.original=JSON.stringify(questionAnswerEntries(q,field));$('#dialog').classList.add('studio-answer-entry-dialog');positionSettings();
  // This window opens specifically for text input; the close button never receives initial focus.
  form.elements.text.focus({preventScroll:true});
 }
