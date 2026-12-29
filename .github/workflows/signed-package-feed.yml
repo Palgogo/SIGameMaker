@@ -1,0 +1,174 @@
+name: Signed apt and pacman package feed
+on:
+  push:
+    branches: [main, compat/signed-package-feed, compat/first-stable-release]
+    paths: ['packaging/feed/**', '.github/workflows/signed-package-feed.yml']
+  pull_request:
+    branches: [main, compat/linux-release-media-reuse, compat/signed-package-feed]
+    paths: ['packaging/feed/**', '.github/workflows/signed-package-feed.yml']
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: 'Protected production Pages promotion (false = build/test ephemeral feed only)'
+        type: boolean
+        default: false
+      maker_tag:
+        description: 'Already published stable Maker vYYYY.MM.DD.N (publish only)'
+        required: false
+        type: string
+      cli_tag:
+        description: 'Already published stable CLI siq-pack-vYYYY.MM.DD.N (publish only)'
+        required: false
+        type: string
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: ${{ github.event_name == 'workflow_dispatch' && inputs.publish && 'palgogo-production-feed' || github.run_id }}
+  cancel-in-progress: false
+jobs:
+  signed-test-feed:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Feed tooling and validation regressions
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends apt-utils dpkg-dev zstd gnupg
+          python3 packaging/feed/test-feed.py
+      - name: Acquire exact reviewed artifacts or explicitly rebuild their pinned sources
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash packaging/feed/build-test-inputs.sh "$RUNNER_TEMP/feed-inputs"
+      - name: Build signed v1/v2 feeds with ephemeral TEST key (no production secrets)
+        env:
+          FEED_ARCH_DOCKER: '1'
+        run: |
+          set -euo pipefail
+          export GNUPGHOME="$(mktemp -d)"
+          trap 'gpgconf --kill gpg-agent || true; rm -rf "$GNUPGHOME"' EXIT
+          chmod 700 "$GNUPGHOME"
+          gpg --batch --pinentry-mode loopback --passphrase '' --quick-generate-key 'Palgogo disposable CI TEST ONLY' rsa3072 sign 1d
+          fp=$(gpg --batch --with-colons --list-keys | awk -F: '$1=="fpr"{print $10;exit}')
+          lock=packaging/feed/test-sources.json
+          sha(){ python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))[sys.argv[2]][sys.argv[3]]["commit"])' "$lock" "$1" "$2"; }
+          input="$RUNNER_TEMP/feed-inputs"; output="$RUNNER_TEMP/signed-test"
+          python3 packaging/feed/feed.py --mode test --output "$output/v1" --fingerprint "$fp" \
+            --maker "$input/v1/sigamemaker" --maker-sha "$(sha v1 sigamemaker)" --cli "$input/v1/siq-pack" --cli-sha "$(sha v1 siq-pack)"
+          python3 packaging/feed/feed.py --mode test --output "$output/v2" --fingerprint "$fp" \
+            --maker "$input/v2/sigamemaker" --maker-sha "$(sha v2 sigamemaker)" --cli "$input/v2/siq-pack" --cli-sha "$(sha v2 siq-pack)" \
+            --previous-state "$output/v1/feed-state.json" --retained-maker "$input/v1/sigamemaker" --retained-cli "$input/v1/siq-pack"
+          # Same signature/monotonic validation must reject reverse promotion.
+          if python3 packaging/feed/feed.py --mode test --output "$RUNNER_TEMP/refused" --fingerprint "$fp" \
+            --maker "$input/v1/sigamemaker" --maker-sha "$(sha v1 sigamemaker)" --cli "$input/v1/siq-pack" --cli-sha "$(sha v1 siq-pack)" \
+            --previous-state "$output/v2/feed-state.json"; then exit 1; fi
+          test ! -e "$RUNNER_TEMP/refused"
+      - name: Public-key-only test feed evidence (never production)
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: palgogo-signed-feed-TEST-ONLY-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/signed-test/
+          if-no-files-found: error
+  native-feed-tests:
+    needs: signed-test-feed
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - distro: debian
+            image: debian:12-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c
+          - distro: ubuntu
+            image: ubuntu:24.04@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09
+          - distro: arch
+            image: archlinux:latest@sha256:2ae190ae22928877ca9c8c3b6f4843db3462597fea2c376958402e05715f731c
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: palgogo-signed-feed-TEST-ONLY-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/signed-test
+      - name: Real signed HTTP package-manager install/upgrade and tamper rejection
+        env:
+          DISTRO: ${{ matrix.distro }}
+          IMAGE: ${{ matrix.image }}
+        run: |
+          docker run --rm --platform linux/amd64 -e FEED_TEST_CONTAINER=1 \
+            -v "$RUNNER_TEMP/signed-test:/feed:ro" \
+            -v "$PWD/packaging/feed/test-native-feed.sh:/test-feed.sh:ro" \
+            -v "$PWD/packaging/linux/test-native.sh:/test-maker.sh:ro" \
+            "$IMAGE" bash -euo pipefail -c '
+              if [[ "$1" == arch ]]; then
+                pacman -Syu --noconfirm --needed curl python gnupg diffutils
+              else
+                apt-get update
+                DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends curl ca-certificates python3 gnupg diffutils
+              fi
+              bash /test-feed.sh "$1" /feed /test-maker.sh
+            ' bash "$DISTRO"
+  prepare-promotion:
+    # This job is inaccessible to push/PR, tags and dispatch on a draft branch.
+    if: github.event_name == 'workflow_dispatch' && inputs.publish && github.ref == 'refs/heads/main'
+    needs: native-feed-tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    environment: package-feed-production
+    permissions:
+      contents: read
+      pages: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends apt-utils dpkg-dev zstd gnupg
+      - name: Validate published stable tags and sign one monotonic static snapshot
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MAKER_TAG: ${{ inputs.maker_tag }}
+          CLI_TAG: ${{ inputs.cli_tag }}
+          PACKAGE_FEED_FINGERPRINT: ${{ vars.PACKAGE_FEED_FINGERPRINT }}
+          PACKAGE_FEED_SITE: ${{ vars.PACKAGE_FEED_SITE }}
+          PACKAGE_FEED_ALLOW_INITIAL: ${{ vars.PACKAGE_FEED_ALLOW_INITIAL }}
+          PACKAGE_FEED_EXPECT_PREVIOUS: ${{ vars.PACKAGE_FEED_EXPECT_PREVIOUS }}
+          PACKAGE_FEED_SIGNING_KEY: ${{ secrets.PACKAGE_FEED_SIGNING_KEY }}
+          PACKAGE_FEED_SIGNING_PASSPHRASE: ${{ secrets.PACKAGE_FEED_SIGNING_PASSPHRASE }}
+          FEED_ARCH_DOCKER: '1'
+        run: |
+          set -euo pipefail
+          test -n "$PACKAGE_FEED_SIGNING_KEY"; test -n "$PACKAGE_FEED_FINGERPRINT"
+          export GNUPGHOME="$(mktemp -d)"
+          trap 'gpgconf --kill gpg-agent || true; rm -rf "$GNUPGHOME"' EXIT
+          chmod 700 "$GNUPGHOME"; umask 077
+          printf '%s\n' "$PACKAGE_FEED_SIGNING_KEY" >"$GNUPGHOME/import.asc"
+          printf '%s\n' "$PACKAGE_FEED_SIGNING_PASSPHRASE" | gpg --batch --pinentry-mode loopback --passphrase-fd 0 --import "$GNUPGHOME/import.asc"
+          rm -f "$GNUPGHOME/import.asc"; unset PACKAGE_FEED_SIGNING_KEY
+          umask 022
+          python3 packaging/feed/promote.py --maker-tag "$MAKER_TAG" --cli-tag "$CLI_TAG" --fingerprint "$PACKAGE_FEED_FINGERPRINT" --output "$RUNNER_TEMP/site/palgogo"
+          printf '<!doctype html><meta charset="utf-8"><title>Palgogo package feed</title><a href="palgogo/">Signed package feed</a>\n' > "$RUNNER_TEMP/site/index.html"
+          touch "$RUNNER_TEMP/site/.nojekyll"
+      - uses: actions/upload-pages-artifact@7b1f4a764d45c48632c6b24a0339c27f5614fb0b # v4
+        with:
+          path: ${{ runner.temp }}/site
+  deploy-promotion:
+    if: github.event_name == 'workflow_dispatch' && inputs.publish && github.ref == 'refs/heads/main'
+    needs: prepare-promotion
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      # Pages must already be manually enabled by the owner; no setup action here.
+      - uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e # v4
+        id: deploy

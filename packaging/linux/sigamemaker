@@ -1,0 +1,70 @@
+#!/usr/bin/env bash
+# Native/portable launcher. Only this process uses the dedicated user state.
+set -euo pipefail
+umask 077
+die(){ printf 'sigamemaker: %s\n' "$*" >&2; exit 1; }
+prefix="$(dirname -- "$(dirname -- "$(readlink -f -- "$0")")")"
+lib="$prefix/lib/sigamemaker"
+runtime="$lib/runtime/bin/node"
+[[ -x $runtime && -f $lib/BUILD.json ]] || die 'Installation incomplete.'
+case "${1:-run}" in
+ --version|-V) exec "$runtime" -e 'console.log(JSON.parse(require("fs").readFileSync(process.argv[1])).version)' "$lib/BUILD.json";;
+ version|--build-info) cat -- "$lib/BUILD.json"; exit;;
+ --help|-h|help) cat <<'HELP'
+sigamemaker [run|init|copy-data SOURCE --confirm-stopped|--version|--build-info]
+Default: http://127.0.0.1:4180, per-user state at
+  ${XDG_STATE_HOME:-$HOME/.local/state}/sigamemaker/4180
+Set SIGAMEMAKER_PORT or SIGAMEMAKER_DATA_DIR explicitly (absolute).
+copy-data copies only a stopped/consistent offline source to a NEW directory.
+No automatic legacy migration; open the editor to activate workspace.
+HELP
+ exit;;
+esac
+[[ $(id -u) != 0 ]] || die 'Run as your ordinary user, not root.'
+port="${SIGAMEMAKER_PORT:-4180}"
+[[ $port =~ ^[0-9]{4,5}$ ]] || die 'Invalid port.'
+port=$((10#$port))
+((port>=1024 && port<=65535 && port!=4173)) || die 'Use non-production port 1024–65535 (not 4173).'
+raw="${SIGAMEMAKER_DATA_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/sigamemaker/$port}"
+[[ $raw == /* && $raw != / && $raw != *$'\n'* && $raw != *$'\r'* ]] || die 'Use a safe absolute data path.'
+data="$(realpath -m -- "$raw")"
+[[ $raw == "$data" ]] || die 'Use a canonical data path with no symlink aliases.'
+[[ $data != "$prefix" && $data != "$prefix/"* && $prefix != "$data/"* ]] || die 'Data must be independent of installed program files.'
+marker="$data/.sigamemaker-native-v1"
+create(){
+ [[ ! -e $data && ! -L $data ]] || die 'Destination already exists; choose a NEW directory.'
+ mkdir -p -- "$(dirname -- "$data")"
+ local staging src="${1:-}"
+ staging="$(mktemp -d -- "$(dirname -- "$data")/.sigamemaker-native.XXXXXX")"
+ trap 'if [[ -n ${staging:-} && -d $staging ]]; then rm -rf -- "$staging"; fi' EXIT
+ if [[ -n $src ]]; then
+  [[ $src == /* && -d $src && ! -L $src && $src == "$(realpath -- "$src")" ]] || die 'Source must be a canonical real directory.'
+  [[ $src != "$data" && $src != "$data/"* && $data != "$src/"* ]] || die 'Source and target must be disjoint.'
+  [[ -z $(find "$src" ! -type d ! -type f -print -quit) ]] || die 'Source contains symlinks or nonregular files.'
+  cp -a --no-preserve=ownership --reflink=auto -- "$src/." "$staging/"
+  diff -qr -- "$src" "$staging" >/dev/null || die 'Source changed during copy.'
+  # The old preview launcher must not recognize the new native-owned copy.
+  rm -f -- "$staging/.sigamemaker-preview-v1" "$staging/.sigamemaker-native.lock"
+ fi
+ chmod 700 -- "$staging"
+ printf '%s\n' SIGAMEMAKER_NATIVE_V1 > "$staging/.sigamemaker-native-v1"
+ mv -T --no-clobber -- "$staging" "$data"
+ [[ ! -e $staging ]] || die 'Destination appeared concurrently; retained.'
+ staging=''
+ trap - EXIT
+ printf 'Initialized %s (no migration performed).\n' "$data"
+}
+case "${1:-run}" in
+ init) [[ $# == 1 ]] || die 'Unexpected arguments.'; create; exit;;
+ copy-data) [[ $# == 3 && $3 == --confirm-stopped ]] || die 'copy-data requires an offline snapshot and --confirm-stopped.'; create "$2"; exit;;
+ run) [[ $# -le 1 ]] || die 'Unexpected arguments.';;
+ *) die 'Unknown command; use --help.';;
+esac
+if [[ ! -e $data && ! -L $data ]]; then create; fi
+[[ -d $data && ! -L $data && -f $marker && ! -L $marker && $(cat -- "$marker") == SIGAMEMAKER_NATIVE_V1 ]] || die 'Existing data is not a native workspace; use copy-data to a new location.'
+[[ -z $(find "$data" ! -type d ! -type f -print -quit) ]] || die 'Data contains symlinks/nonregular files.'
+# File lock inherited across exec; process termination releases it.
+exec 9>"$data/.sigamemaker-native.lock"
+flock -n 9 || die 'Another native process owns this workspace.'
+printf 'Private editor: http://127.0.0.1:%s/ (data %s)\n' "$port" "$data"
+exec env DATA_DIR="$data" PORT="$port" HOST=127.0.0.1 WORKSPACE_PREVIEW=1 "$runtime" "$lib/app/server.mjs"

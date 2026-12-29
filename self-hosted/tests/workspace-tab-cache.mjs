@@ -1,0 +1,11 @@
+import assert from 'node:assert/strict';
+import {createWorkspaceTabCache} from '../web/workspace-tab-cache.js';
+const snapshot=(id,size)=>({doc:{id,revision:1},media:new Map([['m',new Blob([new Uint8Array(size)])]]),history:[],future:[]});
+const cache=createWorkspaceTabCache({maxEntries:2,maxBytes:4096});
+const a=snapshot('a',100),b=snapshot('b',100),c=snapshot('c',100);
+cache.remember(a);cache.remember(b);assert.equal(cache.find('a'),a);
+cache.remove('a');cache.remember(a);cache.remember(c);assert.equal(cache.find('b'),undefined);assert.equal(cache.find('a'),a);
+cache.remember(snapshot('huge',4096));assert.equal(cache.find('huge'),undefined);
+assert.equal(cache.stats().entries,2);assert(cache.stats().bytes<=4096);
+const shared=new Blob([new Uint8Array(1024)]),dedup=createWorkspaceTabCache({maxBytes:4096});dedup.remember({doc:{id:'shared',media:new Map([['x',shared]])},media:new Map([['y',shared]])});assert(dedup.stats().bytes<2500);
+console.log('PASS bounded clean-tab cache: count, byte limit, LRU, oversize rejection, shared Blob accounting');

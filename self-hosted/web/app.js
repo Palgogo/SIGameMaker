@@ -11,12 +11,14 @@ import {createPanelMotion} from './panel-motion.js';
 import {roundMultiplier,newRoundTheme,newQuestionPrice,newRound,validMultiplier,interludePrice,roundSettingsError,applyRoundSettings,resizedThemeQuestions} from './pricing.js';
 import {scenarioParts,insertScenarioStep,ensureAnswerStep,removeScenarioStep,revealMode,setRevealMode,canReorderScenario} from './scenario.js';
 import {pointImage,pointRadius,pointAnswerError,pointAt,pointMarker} from './point.js';
-import {answerFormat,setAnswerFormat,restoreQuestionDraft,numericAnswerError,numericAnswerRange,isAnswerInteger,renameOption,optionMode,selectedOptionIndex,selectOption,setOptionMode,invalidOptionLabels,duplicateOptionIndices,orderOptionLabels,optionError,uid,kinds,stepKind,step,stepSummary,question,initial,questions,issues,answerEntries,updateAnswerEntries,questionChecklist,questionTypes,questionType,isAuction,auctionLabel,answerLabel,canAddQuestion,catSettings,catSettingsError} from './model.js';
-import {exportSIQ,siqFilename} from './siq.js';
+import {usedMediaIds,answerFormat,setAnswerFormat,restoreQuestionDraft,numericAnswerError,numericAnswerRange,isAnswerInteger,renameOption,optionMode,selectedOptionIndex,selectOption,setOptionMode,invalidOptionLabels,duplicateOptionIndices,orderOptionLabels,optionError,uid,kinds,stepKind,step,stepSummary,question,initial,questions,issues,questionAnswerEntries,questionAnswerEdit,setQuestionAnswerEntries,questionChecklist,questionTypes,questionType,isAuction,auctionLabel,answerLabel,canAddQuestion,catSettings,catSettingsError} from './model.js';
+import {exportSIQ,siqFilename,verifyImportHashes} from './siq.js';
 import {importReportHTML,importReadyHTML} from './import-report.js';
 import {createImportReview} from './import-review.js';
 import {createImportMotion} from './import-motion.js';
 import * as storage from './storage.js';
+import {createWorkspaceClient,isWorkspaceConflict} from './workspace-client.js';
+import {createWorkspaceTabCache} from './workspace-tab-cache.js';
 import {installStepDrag,reorderSteps} from './step-drag.js';
 import {installRoundDrag,reorderRounds} from './round-drag.js';
 import {welcomeHTML,installWelcomeDrop} from './welcome.js';
@@ -24,7 +26,10 @@ import {mountSetup} from './setup-ui.js';
 import {captureSetupHome} from './setup-entry-motion.js';
 import {planLegacyEntry,offerLegacyMove,tryAutomaticRecovery} from './legacy-move.js';
 document.querySelector('#app').innerHTML='<main class="loading" role="status"><div class="loading-copy"><h1>Открываем редактор…</h1><p>Если редактор уже открыт в другой вкладке, закройте её. Эта вкладка продолжит работу автоматически.</p></div></main>';
-try{await storage.acquireWorkspace();}catch(error){document.querySelector('#app').querySelector('p').textContent=error.message;await new Promise(()=>{});}
+const workspaceClient=createWorkspaceClient();
+const workspaceTabCache=createWorkspaceTabCache();
+let workspaceMode='legacy',workspaceCatalog=[],workspaceProbe;
+try{workspaceProbe=await workspaceClient.probe();workspaceMode=workspaceProbe.mode;workspaceCatalog=workspaceProbe.drafts||[];document.documentElement.classList.toggle('workspace-enabled',workspaceMode!=='legacy');document.body.classList.toggle('workspace-enabled',workspaceMode!=='legacy');if(workspaceMode!=='workspace')await storage.acquireWorkspace();}catch(error){document.querySelector('#app').querySelector('p').textContent=error.message;await new Promise(()=>{});}
 const previewStageMotion=createPreviewStageMotion(),revealMotion=createRevealMotion(),panelMotion=createPanelMotion(),answerListMotion=createAnswerListMotion(),importMotion=createImportMotion();
 const $=s=>document.querySelector(s),e=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const btn=(action,label,cls='',extra='')=>`<button ${extra.includes('type="submit"')?'':'type="button"'} class="${cls}" data-action="${action}" ${extra}>${label}</button>`;
@@ -36,14 +41,222 @@ let setupEntryOrigin=null,setupEntryScene=null;
 let screen='home',hasDraft=false,mediaLoaded=false,opening=false;
 const pendingMedia=new Set();
 let pack,media=new Map(),urls=new Map(),roundId,themeId,questionId,previewIndex=0,history=[],future=[],saveQueue=Promise.resolve(),saveRevision=0,savedRevision=0,storageOK=true,focused=false,uploadTarget;
+let workspaceDoc=null,workspaceFailure=null,workspaceBusy=false,workspaceUnsavedMerge,watchStop=()=>{},watchRetry=null,focusQueue=Promise.resolve(),focusPending=0,remoteFocus=null,lastFocus='';
+let audienceMode='question',audienceIndex=0,pendingWorkspaceOpen=null;
+const workspaceKey='siq-studio-preview-ui-v1';
+function readWorkspaceUI(){
+ for(const store of [sessionStorage,localStorage])try{
+  const v=JSON.parse(store.getItem(workspaceKey)||'null');
+  if(v&&typeof v==='object'&&Array.isArray(v.closed)&&v.selections&&typeof v.selections==='object')
+   return {active:typeof v.active==='string'?v.active:null,closed:v.closed.filter(x=>typeof x==='string'),selections:v.selections,retain:v.retain===true};
+ }catch{}
+ return {active:null,closed:[],selections:{},retain:false};
+}
+let workspaceUI=readWorkspaceUI();
+function writeWorkspaceUI(){for(const store of [sessionStorage,localStorage])try{store.setItem(workspaceKey,JSON.stringify(workspaceUI));}catch{}}
+const inWorkspace=()=>workspaceMode==='workspace';
+const focusKey=({draftId,roundId=null,themeId=null,questionId=null})=>JSON.stringify(draftId?{draftId,roundId,themeId,questionId}:{draftId:null});
+function rememberWorkspaceFocus(){
+ if(!inWorkspace())return;
+ const active=screen==='editor'&&workspaceDoc;
+ const next=active?{draftId:active.id,roundId:roundId??null,themeId:themeId??null,questionId:questionId??null}:{draftId:null};
+ if(active){
+  workspaceUI.active=active.id;
+  const previous=workspaceUI.selections[active.id]||{};
+  workspaceUI.selections[active.id]={roundId,themeId,questionId,rounds:{...previous.rounds,...(roundId?{[roundId]:{themeId,questionId}}:{})}};
+  writeWorkspaceUI();
+ }
+ const key=focusKey(next);if(lastFocus===key)return;lastFocus=key;remoteFocus=null;focusPending++;
+ focusQueue=focusQueue.catch(()=>{}).then(async()=>{if(lastFocus===key)try{await workspaceClient.focus(next);}catch{if(lastFocus===key)lastFocus='';}}).finally(()=>{focusPending--;});
+}
+function restoreWorkspaceSelection(id){
+ const selected=workspaceUI.selections[id]||{},r=pack.rounds.find(x=>x.id===selected.roundId)||pack.rounds[0],t=r?.themes.find(x=>x.id===selected.themeId)||r?.themes[0],q=t?.questions.find(x=>x.id===selected.questionId)||t?.questions[0];
+ select(r,t,q);
+}
+function upsertWorkspaceCatalog(doc){const item={id:doc.id,name:doc.name,revision:doc.revision};const i=workspaceCatalog.findIndex(x=>x.id===doc.id);if(i<0)workspaceCatalog=[...workspaceCatalog,item];else if(workspaceCatalog[i].revision<=doc.revision)workspaceCatalog=workspaceCatalog.map((x,j)=>j===i?item:x);}
+function cleanWorkspace(){return !workspaceFailure&&storageOK&&savedRevision===saveRevision&&!pendingMedia.size;}
+function cacheCurrentWorkspace(nextId){
+ if(!workspaceDoc||workspaceDoc.id===nextId||!cleanWorkspace())return;
+ workspaceTabCache.remember({doc:workspaceDoc,pack,media,history,future});
+}
+async function getWorkspaceDraft(id){
+ const cached=workspaceTabCache.find(id),entry=workspaceCatalog.find(d=>d.id===id);
+ if(cached&&entry&&cached.doc.revision===entry.revision)return {doc:cached.doc,cached};
+ // Existing verified immutable Blobs can be reused by content hash, never ID.
+ // Cold explicit load still validates every downloaded byte. A changed media
+ // reference must be fetched and verified before touching the current editor.
+ const previous=workspaceDoc?.id===id?workspaceDoc:cached?.doc;
+ let doc=await workspaceClient.load(id,{reuseMedia:previous?.media});
+ const latest=workspaceCatalog.find(d=>d.id===id);
+ if(latest&&doc.revision<latest.revision)doc=await workspaceClient.load(id,{reuseMedia:doc.media});
+ if((workspaceCatalog.find(d=>d.id===id)?.revision||0)>doc.revision)throw Error('Пак изменяется агентом. Повторите открытие.');
+ return {doc};
+}
+function applyWorkspaceDoc(doc,{keepHistory=false,selection=null,cached=null}={}){
+ // Remove activated entry before inserting departing state so that activating
+ // a cached draft cannot evict itself and exceed the inactive memory budget.
+ workspaceTabCache.remove(doc.id);cacheCurrentWorkspace(doc.id);
+ for(const ref of urls.values())URL.revokeObjectURL(ref);urls=new Map();
+ workspaceDoc=doc;
+ if(cached){pack=cached.pack;media=cached.media;history=cached.history;future=cached.future;}
+ else{pack=structuredClone(doc.current||initial(false));media=new Map(doc.media);questions(pack).forEach(restoreQuestionDraft);if(!keepHistory){history=[];future=[];}}
+ mediaLoaded=true;hasDraft=true;storageOK=true;workspaceFailure=null;workspaceUnsavedMerge=undefined;focused=false;
+ savedRevision=saveRevision;workspaceUI.active=doc.id;workspaceUI.closed=workspaceUI.closed.filter(id=>id!==doc.id);upsertWorkspaceCatalog(doc);
+ if(selection){const previous=workspaceUI.selections[doc.id]||{};workspaceUI.selections[doc.id]={roundId:selection.roundId,themeId:selection.themeId,questionId:selection.questionId,rounds:{...previous.rounds,...(selection.roundId?{[selection.roundId]:{themeId:selection.themeId,questionId:selection.questionId}}:{})}};}
+ restoreWorkspaceSelection(doc.id);writeWorkspaceUI();screen='editor';render();
+}
+function updateWorkspaceTabs(){const tabs=$('[data-workspace-tabs]');if(!tabs)return;const x=document.createElement('template');x.innerHTML=workspaceTabsHTML();tabs.replaceWith(x.content.firstElementChild);}
+function workspaceStatus(message){const s=$('#save-status');if(s){s.textContent=message;s.title=workspaceFailure?.message||'';}const tabs=$('[data-workspace-tabs]');if(tabs)updateWorkspaceTabs();}
+function workspaceSnapshot(data=structuredClone(pack),files=new Map(media),merge=workspaceDoc?.merge){
+ return {...workspaceDoc,name:String(data.name||'Без названия').trim().slice(0,256)||'Без названия',current:data,media:files,merge};
+}
+async function flushWorkspace(){
+ await saveQueue.catch(()=>{});
+ if(!inWorkspace())return true;
+ if(pendingMedia.size){toast('Медиа ещё сохраняются. Подождите перед переключением.');return false;}
+ if(!workspaceFailure&&storageOK&&savedRevision===saveRevision)return true;
+ toast('Есть несохранённые изменения. Сохраните отдельную копию перед переключением.');return false;
+}
+async function persistWorkspace(){
+ const id=workspaceDoc?.id;if(!id)return;
+ const data=structuredClone(pack),kept=usedMediaIds([data,...history,...future]),files=new Map([...media].filter(([key])=>kept.has(key)||pendingMedia.has(key))),seq=++saveRevision;
+ workspaceStatus('Сохраняем…');
+ saveQueue=saveQueue.catch(()=>{}).then(async()=>{
+  if(workspaceFailure)throw workspaceFailure;if(workspaceDoc?.id!==id)throw Error('Черновик выбран заново');
+  workspaceDoc=await workspaceClient.save(workspaceSnapshot(data,files));upsertWorkspaceCatalog(workspaceDoc);
+ });
+ try{await saveQueue;savedRevision=seq;storageOK=true;if(seq===saveRevision){workspaceStatus('Сохранено на NUC');rememberWorkspaceFocus();}}
+ catch(error){workspaceFailure=error;storageOK=false;if(seq===saveRevision){workspaceStatus('Не сохранено');toast(isWorkspaceConflict(error)?'Черновик изменён агентом или другим редактором. Ваши правки можно сохранить отдельной копией.':error.message||'Не удалось сохранить черновик.');}}
+}
+function drainWorkspaceOpen(){
+ if(!workspaceBusy&&!importingPack&&pendingWorkspaceOpen){
+  const next=pendingWorkspaceOpen;pendingWorkspaceOpen=null;
+  void openWorkspaceDraft(next);
+ }
+}
+async function openWorkspaceDraft(id){
+ if(!inWorkspace()||importingPack)return;
+ // A background catalog/focus refresh must not swallow a visible tab click.
+ if(workspaceBusy){pendingWorkspaceOpen=id;return;}
+ if(workspaceDoc?.id===id&&screen==='editor'){await closeDialog(true);render();return;}
+ workspaceBusy=true;$('#app').inert=true;try{if(!await flushWorkspace())return;await closeDialog(true);const {doc,cached}=await getWorkspaceDraft(id);applyWorkspaceDoc(doc,{cached});}
+ catch(error){toast(error.message||'Не удалось открыть пак');}
+ finally{workspaceBusy=false;$('#app').inert=false;drainWorkspaceOpen();}
+}
+async function closeWorkspaceTab(id){
+ if(workspaceBusy||importingPack)return;
+ if(workspaceDoc?.id===id&&!await flushWorkspace())return;
+ const closed=new Set(workspaceUI.closed);closed.add(id);workspaceUI.closed=[...closed];writeWorkspaceUI();
+ if(workspaceDoc?.id!==id){updateWorkspaceTabs();return;}
+ const next=workspaceCatalog.find(d=>!closed.has(d.id));
+ if(next){await openWorkspaceDraft(next.id);return;}
+ cacheCurrentWorkspace(null);workspaceDoc=null;pack=initial(false);media=new Map();history=[];future=[];for(const ref of urls.values())URL.revokeObjectURL(ref);urls=new Map();workspaceUI.active=null;writeWorkspaceUI();screen='home';rememberWorkspaceFocus();render();
+}
+async function createWorkspaceDraft(next,files=new Map(),originalImportId){
+ if(workspaceBusy)throw Error('Рабочее пространство обновляется, повторите действие.');workspaceBusy=true;$('#app').inert=true;
+ try{if(!await flushWorkspace())throw Error('Сначала сохраните изменения текущего пака.');
+ const doc=await workspaceClient.create({name:String(next.name||'Новый пак').trim().slice(0,256)||'Новый пак',current:next,media:files,merge:null,...(originalImportId?{originalImportId}:{})});
+ applyWorkspaceDoc(doc);return doc;}finally{workspaceBusy=false;$('#app').inert=false;drainWorkspaceOpen();}
+}
+async function rescueWorkspace(){
+ if(!workspaceFailure||workspaceBusy||!workspaceDoc)return;
+ workspaceBusy=true;$('#app').inert=true;
+ try{
+  const copy=workspaceSnapshot(structuredClone(pack),new Map(media),workspaceUnsavedMerge??workspaceDoc.merge);
+  const title=(pack.name||'Пак').slice(0,230)+' · локальная копия';copy.current.name=title;copy.name=title;
+  const doc=await workspaceClient.recoverConflict(copy,{name:title});workspaceUI.selections[doc.id]=structuredClone(workspaceUI.selections[workspaceDoc.id]||{});applyWorkspaceDoc(doc);toast('Локальные правки сохранены отдельным паком. Исходный пак не изменён.');
+ }catch(error){toast('Не удалось сохранить копию: '+error.message+'; экспортируйте .siq.');}
+ finally{workspaceBusy=false;$('#app').inert=false;drainWorkspaceOpen();}
+}
+function canFollowWorkspaceFocus(){return inWorkspace()&&!workspaceBusy&&!focusPending&&!workspaceFailure&&storageOK&&savedRevision===saveRevision&&!pendingMedia.size&&!importingPack&&!opening&&['editor','home'].includes(screen)&&!$('#dialog')?.open&&!stepWindow.open&&!document.activeElement?.matches('input,textarea,select,[contenteditable=true]');}
+async function followOwnWorkspaceFocus(){
+ if(!remoteFocus||!canFollowWorkspaceFocus())return false;
+ const observed=lastFocus,seq=saveRevision,session=workspaceClient.session;
+ workspaceBusy=true;
+ const unchanged=()=>!pendingWorkspaceOpen&&lastFocus===observed&&seq===saveRevision&&savedRevision===seq&&!workspaceFailure&&!focusPending&&!pendingMedia.size&&!importingPack&&!opening&&['editor','home'].includes(screen)&&!$('#dialog')?.open&&!stepWindow.open&&!document.activeElement?.matches('input,textarea,select,[contenteditable=true]');
+ try{
+  // Re-read this browser's session to avoid applying delayed catalog echoes or
+  // a focus from another browser. A local click increments the focus queue.
+  const confirmed=await workspaceClient.getContext({own:true});
+  if(!unchanged())return false;
+  if(!confirmed||confirmed.session!==session||!confirmed.draftId){remoteFocus=null;return false;}
+  const key=focusKey(confirmed);
+  if(key===lastFocus){remoteFocus=null;return false;}
+  const latest=workspaceCatalog.find(d=>d.id===confirmed.draftId);
+  if(!latest){remoteFocus=null;return false;}
+  const loadNeeded=workspaceDoc?.id!==confirmed.draftId||workspaceDoc.revision<latest.revision;
+  const {doc,cached}=loadNeeded?await getWorkspaceDraft(confirmed.draftId):{doc:workspaceDoc};
+  const check=await workspaceClient.getContext({own:true});
+  if(!unchanged()||!check||check.session!==session||focusKey(check)!==key||(workspaceCatalog.find(d=>d.id===doc.id)?.revision||0)>doc.revision)return false;
+  // Render the confirmed selection in one pass; don't PUT it back as a local
+  // click unless we normalized a draft-only focus to its first visible cell.
+  remoteFocus=null;lastFocus=key;
+  if(loadNeeded)applyWorkspaceDoc(doc,{selection:confirmed,cached});
+  else{
+   const previous=workspaceUI.selections[doc.id]||{};
+   workspaceUI.selections[doc.id]={roundId:confirmed.roundId,themeId:confirmed.themeId,questionId:confirmed.questionId,rounds:{...previous.rounds,...(confirmed.roundId?{[confirmed.roundId]:{themeId:confirmed.themeId,questionId:confirmed.questionId}}:{})}};
+   restoreWorkspaceSelection(doc.id);workspaceUI.closed=workspaceUI.closed.filter(id=>id!==doc.id);screen='editor';render();
+  }
+  toast('Агент выбрал пак или вопрос');return true;
+ }catch(error){toast(error.message||'Не удалось открыть выбранный агентом пак');return false;}
+ finally{workspaceBusy=false;drainWorkspaceOpen();}
+}
+async function onWorkspaceCatalog(summary){
+ if(!inWorkspace())return;const context=summary.context;if(context?.session===workspaceClient.session&&context.draftId&&focusKey(context)!==lastFocus)remoteFocus=context;
+ const oldEntries=new Map(workspaceCatalog.map(d=>[d.id,d]));const next=(summary.drafts||[]).map(d=>oldEntries.get(d.id)?.revision>d.revision?oldEntries.get(d.id):d);if(workspaceDoc){const i=next.findIndex(d=>d.id===workspaceDoc.id);const local={id:workspaceDoc.id,name:workspaceDoc.name,revision:workspaceDoc.revision};if(i<0)next.push(local);else if(next[i].revision<local.revision)next[i]=local;}const changedCatalog=JSON.stringify(next)!==JSON.stringify(workspaceCatalog);workspaceCatalog=next;if(changedCatalog){updateWorkspaceTabs();if(screen==='home'&&!importingPack&&!$('#dialog')?.open)render();}
+ if(await followOwnWorkspaceFocus())return;
+ const entry=workspaceCatalog.find(d=>d.id===workspaceDoc?.id);
+ if(!entry||entry.revision<=workspaceDoc.revision||workspaceBusy||workspaceFailure||savedRevision!==saveRevision||importingPack||opening||screen!=='editor'||$('#dialog')?.open||stepWindow.open||document.activeElement?.matches('input,textarea,select,[contenteditable=true]'))return;
+ workspaceBusy=true;const id=workspaceDoc.id,seq=saveRevision;
+ try{
+  const {doc}=await getWorkspaceDraft(id);
+  if(!pendingWorkspaceOpen&&workspaceDoc?.id===id&&!workspaceFailure&&seq===saveRevision&&savedRevision===seq&&!importingPack&&!opening&&screen==='editor'&&!$('#dialog')?.open&&!stepWindow.open&&!document.activeElement?.matches('input,textarea,select,[contenteditable=true]')){
+   applyWorkspaceDoc(doc);toast('Пак обновлён из рабочего пространства');
+  }
+ }catch(error){toast(error.message||'Не удалось обновить пак');}finally{workspaceBusy=false;drainWorkspaceOpen();}
+}
+function startWorkspaceWatch(){watchStop();clearInterval(watchRetry);watchStop=workspaceClient.watch({onCatalog:onWorkspaceCatalog,onError:()=>{},intervalMs:1200});watchRetry=setInterval(()=>{if(remoteFocus||workspaceDoc&&workspaceCatalog.some(d=>d.id===workspaceDoc.id&&d.revision>workspaceDoc.revision))onWorkspaceCatalog({drafts:workspaceCatalog});},1200);}
+function workspaceTabsHTML(){
+ const open=workspaceCatalog.filter(d=>!workspaceUI.closed.includes(d.id)),busy=importingPack?' disabled':'';
+ return '<section class="workspace-pack-tabs" data-workspace-tabs aria-label="Паки"><nav aria-label="Открытые паки">'+open.map(d=>'<div class="workspace-pack-tab" '+(d.id===workspaceDoc?.id?'data-current="true"':'')+'>'+btn('workspace-open',e(d.id===workspaceDoc?.id?pack.name:d.name),'workspace-pack-label','data-id="'+d.id+'" '+(d.id===workspaceDoc?.id?'aria-current="true"':'')+' title="'+e(d.name)+'"'+busy)+btn('workspace-close','×','workspace-pack-close','data-id="'+d.id+'" aria-label="Закрыть вкладку '+e(d.name)+'"'+busy)+'</div>').join('')+'</nav><div class="workspace-tab-actions">'+btn('import',importingPack?'Открываем…':'＋ .siq','workspace-tab-button','aria-label="Открыть новый .siq"'+busy)+btn('workspace-new','Новый','workspace-tab-button',busy)+btn('workspace-library','Паки ▾','workspace-tab-button',busy)+(workspaceDoc?.originalImportId?btn('workspace-original','Оригинал','workspace-tab-button','data-id="'+workspaceDoc.originalImportId+'"'):'')+'<label class="workspace-retain"><input type="checkbox" data-workspace-retain '+(workspaceUI.retain?'checked':'')+busy+'> Оригинал и отчёт</label></div>'+(workspaceFailure?'<div class="workspace-conflict" role="alert">Правки не сохранены. '+btn('workspace-rescue','Сохранить отдельную копию','secondary')+'</div>':'')+'</section>';
+}
+function workspaceLibraryHTML(){return '<div class="workspace-library-list">'+workspaceCatalog.map(d=>btn('workspace-open','<span>'+e(d.name)+'</span><small>Ревизия '+d.revision+(workspaceUI.closed.includes(d.id)?' · закрыт':'')+'</small>','workspace-library-item','data-id="'+d.id+'"')).join('')+(workspaceCatalog.length?'':'<p>Пока нет сохранённых паков.</p>')+'</div>'}
+function workspaceHomeHTML(){
+ const base=welcomeHTML(pack,inWorkspace()?false:hasDraft,storageOK);
+ if(workspaceMode==='legacy')return base;
+ const banner=workspaceMode==='migration'?'<section class="workspace-home-card"><h2>Несколько паков · предварительная версия</h2><p>Рабочее пространство выключено. Сделайте резервную копию данных и включайте только на отдельном экземпляре. Текущий черновик останется в старом хранилище, которое после переноса станет доступно только для чтения.</p>'+btn('workspace-migrate','Включить рабочее пространство','secondary')+'</section>':'<section class="workspace-home-card"><h2>Мои паки</h2><p>Каждый пак сохраняется отдельно. Закрытие вкладки не удаляет пак.</p>'+workspaceLibraryHTML()+(workspaceFailure?'<div class="workspace-conflict" role="alert">Правки не сохранены. '+btn('workspace-rescue','Сохранить отдельную копию','secondary')+'</div>':'')+btn('workspace-reports','Отчёты импорта','secondary')+'<label class="workspace-retain"><input type="checkbox" data-workspace-retain '+(workspaceUI.retain?'checked':'')+'> Сохранять исходный .siq и отчёт импорта</label></section>';
+ return base.replace('<div class="welcome-actions">',banner+'<div class="welcome-actions">');
+}
+async function showWorkspaceReports(){
+ try{
+  const {attempts}=await workspaceClient.listImportAttempts();
+  const status={accepted:'Проверен',review:'Требует проверки',failed:'Не открыт',pending:'Не завершён'};
+  dialog('Отчёты импорта','<div class="workspace-library-list">'+attempts.map(item=>btn('workspace-original','<span>'+e(item.filename)+'</span><small>'+e(status[item.status]||item.status)+'</small>','workspace-library-item','data-id="'+item.id+'"')).join('')+(attempts.length?'':'<p>Пока нет сохранённых оригиналов.</p>')+'</div>');
+ }catch(error){toast(error.message);}
+}
+async function showWorkspaceOriginal(id){
+ try{const item=await workspaceClient.importAttempt(id);dialog('Исходный .siq','<p>'+e(item.filename)+'</p><p class="muted">SHA-256: '+e(item.sha256)+'</p><pre class="workspace-report">'+e(JSON.stringify(item.report??{status:item.status},null,2))+'</pre>',btn('workspace-download-original','Скачать оригинал','primary','data-sha="'+e(item.sha256)+'" data-filename="'+e(item.filename)+'"'));}
+ catch(error){toast(error.message);}
+}
+async function downloadWorkspaceOriginal(b){
+ b.disabled=true;try{const blob=await workspaceClient.downloadOriginal(b.dataset.sha),href=URL.createObjectURL(blob),a=document.createElement('a');a.href=href;a.download=b.dataset.filename||'original.siq';a.click();setTimeout(()=>URL.revokeObjectURL(href),10000);}catch(error){toast(error.message);}finally{b.disabled=false;}
+}
+async function migrateWorkspace(){
+ if(workspaceMode!=='migration'||workspaceBusy)return;
+ await saveQueue.catch(()=>{});if(!storageOK||savedRevision!==saveRevision)return toast('Сначала сохраните текущий черновик.');
+ workspaceBusy=true;
+ try{const p=await workspaceClient.probe();if(p.mode!=='migration')return toast('Рабочее пространство уже изменилось. Обновите страницу.');if(!confirm('Перенести текущий черновик (ревизия '+p.legacy_revision+') в отдельное рабочее пространство? Старое хранилище останется резервной копией только для чтения. Продолжайте только на тестовом экземпляре.'))return;await workspaceClient.migrate(p.legacy_revision);location.reload();}
+ catch(error){toast(error.message||'Не удалось перенести черновик');}finally{workspaceBusy=false;drainWorkspaceOpen();}
+}
+
 const activeRound=()=>pack.rounds.find(r=>r.id===roundId)||pack.rounds[0];
 const activeTheme=()=>activeRound()?.themes.find(t=>t.id===themeId)||activeRound()?.themes[0];
 const activeQuestion=()=>activeTheme()?.questions.find(q=>q.id===questionId)||activeTheme()?.questions[0];
-function select(r,t,q){roundId=r?.id;themeId=t?.id;questionId=q?.id;previewIndex=0;}
+function select(r,t,q){roundId=r?.id;themeId=t?.id;questionId=q?.id;previewIndex=0;audienceMode='question';audienceIndex=0;}
 function snapshot(){history.push(structuredClone(pack));if(history.length>40)history.shift();future=[];}
 function toast(message){$('#toast').textContent=message;$('#toast').classList.add('visible');clearTimeout(toast.timer);toast.timer=setTimeout(()=>$('#toast').classList.remove('visible'),4500);}
-function changed(redraw=true){persist();if(redraw)render();else{const undo=$('[data-action="undo"]'),redo=$('[data-action="redo"]');if(undo)undo.disabled=!history.length;if(redo)redo.disabled=!future.length;const status=$('.question-status');if(status){const bad=issues(pack,media).some(x=>x.question===activeQuestion()?.id);status.textContent=bad?'В работе':'Готово';status.classList.toggle('draft',bad);}}}
-async function persist(){const data=structuredClone(pack),revision=++saveRevision;$('#save-status')?.replaceChildren(document.createTextNode('Сохраняем…'));saveQueue=saveQueue.catch(()=>{}).then(async()=>{const removed=await storage.saveDraft(data,[pack,...history,...future],pendingMedia);for(const id of removed){media.delete(id);if(urls.has(id)){URL.revokeObjectURL(urls.get(id));urls.delete(id);}}});try{await saveQueue;savedRevision=revision;storageOK=true;hasDraft=true;if(revision===saveRevision){const status=$('#save-status');status?.replaceChildren(document.createTextNode('Сохранено на NUC'));if(status)status.title='';}}catch(error){storageOK=false;const status=$('#save-status');status?.replaceChildren(document.createTextNode('Не сохранено'));if(status)status.title=error.message||'Ошибка сохранения';toast(error.message||'Не удалось сохранить. Скачайте .siq, чтобы не потерять изменения.');}}
+function changed(redraw=true){persist();if(redraw)render();else{if(inWorkspace()){rememberWorkspaceFocus();refreshAudiencePreview();}const undo=$('[data-action="undo"]'),redo=$('[data-action="redo"]');if(undo)undo.disabled=!history.length;if(redo)redo.disabled=!future.length;const status=$('.question-status');if(status){const bad=issues(pack,media).some(x=>x.question===activeQuestion()?.id);status.textContent=bad?'В работе':'Готово';status.classList.toggle('draft',bad);}}}
+async function persist(){if(inWorkspace())return persistWorkspace();const data=structuredClone(pack),revision=++saveRevision;$('#save-status')?.replaceChildren(document.createTextNode('Сохраняем…'));saveQueue=saveQueue.catch(()=>{}).then(async()=>{const removed=await storage.saveDraft(data,[pack,...history,...future],pendingMedia);for(const id of removed){media.delete(id);if(urls.has(id)){URL.revokeObjectURL(urls.get(id));urls.delete(id);}}});try{await saveQueue;savedRevision=revision;storageOK=true;hasDraft=true;if(revision===saveRevision){const status=$('#save-status');status?.replaceChildren(document.createTextNode('Сохранено на NUC'));if(status)status.title='';}}catch(error){storageOK=false;const status=$('#save-status');status?.replaceChildren(document.createTextNode('Не сохранено'));if(status)status.title=error.message||'Ошибка сохранения';toast(error.message||'Не удалось сохранить. Скачайте .siq, чтобы не потерять изменения.');}}
 const url=id=>{if(!media.has(id))return '';if(!urls.has(id))urls.set(id,URL.createObjectURL(media.get(id)));return urls.get(id);};
 
 function specialLabel(q){
@@ -261,13 +474,13 @@ function editOptions(action,index){
 }
 function editor(){const t=activeTheme(),q=activeQuestion();if(!q)return `<section class="studio-question-pane studio-empty"><span>✦</span><h2>С чего начнём?</h2><p>Добавьте тему или выберите вопрос на поле слева.</p>${btn(t?'add-question':activeRound()?'add-theme':'add-round','+ Добавить '+(t?'вопрос':activeRound()?'тему':'раунд'),'primary')}</section>`;const bad=issues(pack,media).some(x=>x.question===q.id);return `<section class="studio-question-pane" aria-labelledby="question-title"><div class="studio-question-heading ${activeRound()?.type==='final'?'studio-final-question-heading':''}"><div>${questionHeadingHTML(t,q,bad)}</div><div class="studio-question-actions">${btn('preview','▷ Смотреть','secondary','title="Предпросмотр вопроса"')}${btn('delete-question',icon('trash'),'icon-button studio-delete-question',activeRound()?.type==='final'&&t.questions.length===1?'aria-label="Удалить тему с вопросом" title="Удалить тему с вопросом"':'aria-label="Удалить вопрос" title="Удалить вопрос"')}</div></div><div class="question-layout"><div class="studio-question-content" data-question="${q.id}">${scenarioHTML(q)}</div><aside class="question-inspector" aria-label="Ответ и правила"><div class="studio-answer-panel" data-answer-panel>${answerCardHTML(q)}</div>${questionTypeHTML(q)}${formatHTML(q)}</aside></div></section>`;}
 const answerListTitles={alternatives:'Другие верные формулировки',wrong:'Неверные ответы'};
-function answerListHTML(q,field){const entries=answerEntries(q[field]),title=answerListTitles[field];
+function answerListHTML(q,field){const entries=questionAnswerEntries(q,field),title=answerListTitles[field];
  return `<section class="studio-answer-list" data-answer-list="${field}" aria-label="${title}"><ul role="list"><li class="studio-answer-list-heading" role="presentation">${title}:</li>${entries.map((text,i)=>`<li>${btn('answer-entry-edit',e(text),'studio-answer-entry',`data-answer-field="${field}" data-index="${i}" aria-label="Изменить ответ: ${e(text)}" title="${e(text)} — изменить"`)}</li>`).join('')}<li class="studio-answer-add-slot" role="presentation">${btn('answer-entry-add','+','studio-answer-list-add',`data-answer-field="${field}" aria-label="Добавить: ${title.toLowerCase()}" title="Добавить ответ"`)}</li></ul></section>`;
 }
 
 function updateAnswerList(q,field,{index,after,remove}){
  const card=$('.studio-answer'),list=card?.querySelector(`[data-answer-list="${field}"]`);if(!card||!list)return;
- const inserted=index===null&&!remove?(after===null?answerEntries(q[field]).length-1:after+1):null;
+ const inserted=index===null&&!remove?(after===null?questionAnswerEntries(q,field).length-1:after+1):null;
  const items=phase=>{
   const result=new Map();
   for(const group of card.querySelectorAll('[data-answer-list]'))for(const li of group.querySelectorAll('li')){
@@ -291,23 +504,23 @@ function toggleAnswerExtra(button){
 }
 function answerEntryPopup(anchor,edit=false){
  const q=activeQuestion(),field=anchor.dataset.answerField;if(!q||!Object.hasOwn(answerListTitles,field))return;
- const entries=answerEntries(q[field]),index=edit?Number(anchor.dataset.index):null,after=anchor.hasAttribute('data-after')?Number(anchor.dataset.after):null;
- if(edit&&(!Number.isInteger(index)||!entries[index]))return;
- dialog(edit?'Изменить ответ':field==='alternatives'?'Добавить верную формулировку':'Добавить неверный ответ',`<form id="answer-entry-form" class="studio-answer-entry-form" data-question="${q.id}" data-answer-field="${field}" ${index===null?'':`data-index="${index}"`} ${after===null?'':`data-after="${after}"`}><label for="answer-entry-input">${field==='alternatives'?'Верная формулировка':'Неверный ответ'}</label><input id="answer-entry-input" name="text" value="${e(edit?entries[index]:'')}" placeholder="Введите ответ" required autocomplete="off"><div class="dialog-footer">${edit?btn('answer-entry-delete',icon('trash')+' Удалить','studio-answer-entry-delete'):''}${btn('save-answer-entry',edit?'Сохранить':'Добавить','primary','type="submit"')}</div></form>`,'',anchor);
- const form=$('#answer-entry-form');form.dataset.original=q[field]||'';$('#dialog').classList.add('studio-answer-entry-dialog');positionSettings();
+ const entries=questionAnswerEntries(q,field),index=edit?Number(anchor.dataset.index):null,after=anchor.hasAttribute('data-after')?Number(anchor.dataset.after):null;
+ if(edit&&(!Number.isInteger(index)||index<0||index>=entries.length))return;
+ dialog(edit?'Изменить ответ':field==='alternatives'?'Добавить верную формулировку':'Добавить неверный ответ',`<form id="answer-entry-form" class="studio-answer-entry-form" data-question="${q.id}" data-answer-field="${field}" ${index===null?'':`data-index="${index}"`} ${after===null?'':`data-after="${after}"`}><label for="answer-entry-input">${field==='alternatives'?'Верная формулировка':'Неверный ответ'}</label><textarea id="answer-entry-input" name="text" placeholder="Введите ответ" required autocomplete="off">${e(edit?entries[index]:'')}</textarea><div class="dialog-footer">${edit?btn('answer-entry-delete',icon('trash')+' Удалить','studio-answer-entry-delete'):''}${btn('save-answer-entry',edit?'Сохранить':'Добавить','primary','type="submit"')}</div></form>`,'',anchor);
+ const form=$('#answer-entry-form');form.elements.text.value=edit?entries[index]:'';form.dataset.original=JSON.stringify(questionAnswerEntries(q,field));$('#dialog').classList.add('studio-answer-entry-dialog');positionSettings();
  // This window opens specifically for text input; the close button never receives initial focus.
  form.elements.text.focus({preventScroll:true});
 }
 async function saveAnswerEntry(form,remove=false){
  if(panelMotion.isClosing($('#dialog')))return;
  const q=activeQuestion(),field=form.dataset.answerField;if(!q||q.id!==form.dataset.question||!Object.hasOwn(answerListTitles,field))return;
- if((q[field]||'')!==form.dataset.original){toast('Список изменился. Откройте ответ заново.');return;}
+ if(JSON.stringify(questionAnswerEntries(q,field))!==form.dataset.original){toast('Список изменился. Откройте ответ заново.');return;}
  const index=form.hasAttribute('data-index')?Number(form.dataset.index):null,after=form.hasAttribute('data-after')?Number(form.dataset.after):null;
- let next;try{next=updateAnswerEntries(q[field],{text:form.elements.text.value,index,after,remove});}catch(err){form.elements.text.setCustomValidity(err.message);form.elements.text.reportValidity();return;}
- const modified=next!==q[field];if(modified){snapshot();q[field]=next;focused=false;changed(false);}
+ let next;try{next=questionAnswerEdit(q,field,{text:form.elements.text.value,index,after,remove});}catch(err){form.elements.text.setCustomValidity(err.message);form.elements.text.reportValidity();return;}
+ const modified=JSON.stringify(next)!==form.dataset.original;if(modified){snapshot();setQuestionAnswerEntries(q,field,next);focused=false;changed(false);}
  await closeDialog();if(screen!=='editor'||activeQuestion()!==q)return;
  if(modified)updateAnswerList(q,field,{index,after,remove});
- const list=$(`[data-answer-list="${field}"]`),newIndex=remove?null:index??(after===null?answerEntries(next).length-1:after+1);
+ const list=$(`[data-answer-list="${field}"]`),newIndex=remove?null:index??(after===null?next.length-1:after+1);
  const target=newIndex===null?list?.querySelector('.studio-answer-list-add'):list?.querySelector(`[data-action="answer-entry-edit"][data-index="${newIndex}"]`);target?.focus({preventScroll:true});
 
 }
@@ -558,20 +771,39 @@ function animateEditorMotion(before){
  for(const [id,old] of before.items)if(old.selector!=='.studio-step'&&!live.has(id)&&old.rect.width&&old.rect.height){const ghost=old.node.cloneNode(true),r=old.rect;Object.assign(ghost.style,{position:"fixed",left:`${r.left}px`,top:`${r.top}px`,width:`${r.width}px`,height:`${r.height}px`,margin:"0",zIndex:"999",pointerEvents:"none",transformOrigin:"center"});document.body.append(ghost);ghost.animate([{opacity:1,transform:"scale(1) translateY(0)"},{opacity:0,transform:"scale(.96) translateY(-5px)"}],{duration:190,easing:"ease-in"}).onfinish=()=>ghost.remove();}
  const content=document.querySelector(".studio-question-content");if(content&&before.question&&before.question!==content.dataset.question)content.animate([{opacity:.45,transform:"translateY(7px)"},{opacity:1,transform:"translateY(0)"}],{duration:230,easing:"cubic-bezier(.2,.75,.25,1)"});
 }
-let merger,mergerRoot;
+let merger,mergerRoot,mergerDraftId;
 async function openMerger(){
- screen='merge';
+ if(inWorkspace()){
+  if(!await flushWorkspace())return;
+  if(!workspaceDoc){try{await createWorkspaceDraft(initial(false));}catch(error){toast(error.message);return;}}
+  if(mergerDraftId!==workspaceDoc.id){merger=null;mergerRoot=null;mergerDraftId=workspaceDoc.id;}
+ }
+ screen='merge';rememberWorkspaceFocus();
  document.body.classList.remove('at-home','at-setup','at-editor');
  document.body.classList.add('at-merge');
  $('#app').replaceChildren();
  if(!merger){
   mergerRoot=document.createElement('div');mergerRoot.id='merge-root';
-  merger=createMerger({root:mergerRoot,onHome:()=>{screen='home';render();},toast});
+  merger=createMerger({root:mergerRoot,onHome:()=>{screen='home';render();},toast,...(inWorkspace()?{
+   readDraft:async()=>workspaceDoc?.merge,
+   writeDraft:async value=>{
+    try{if(workspaceFailure)throw workspaceFailure;workspaceDoc=await workspaceClient.save(workspaceSnapshot(structuredClone(pack),new Map(media),value));workspaceUnsavedMerge=undefined;upsertWorkspaceCatalog(workspaceDoc);}
+    catch(error){workspaceFailure=error;workspaceUnsavedMerge=value;storageOK=false;throw error;}
+   }
+  }:{})});
  }
  $('#app').append(mergerRoot);
  await merger.open();
 }
-function render(){roundDrag?.cancel();revealMotion.stop($('[data-reveal-content]'));revealMotion.stop($('[data-answer-panel]'));document.body.classList.remove('at-merge');if(stepWindow.open&&(screen!=='editor'||activeQuestion()?.id!==stepOwner))closeStepEditor(true);const motionBefore=captureEditorMotion();document.body.classList.toggle('at-home',screen==='home');document.body.classList.toggle('at-setup',screen==='setup');document.body.classList.toggle('at-editor',screen==='editor');if(screen==='setup'){mountSetup($('#app'),{entryOrigin:setupEntryOrigin,entryScene:setupEntryScene,hasDraft,draftName:pack.name,onCreate:next=>startPack(next,next.name),onCancel:home=>{screen='home';render();if(home)$('#app').replaceChildren(home);},onBackup:async()=>{await loadMedia();return download();}});setupEntryOrigin=null;setupEntryScene=null;return;}if(screen==='home'){$('#app').innerHTML=welcomeHTML(pack,hasDraft,storageOK);return;}const roundScroll=$('.studio-round-tabs')?.scrollLeft||0;const oldLogo=$('.studio-header .brand-logo'),oldBoard=$('.studio-board-scroll'),oldQuestion=$('.studio-question-content');const r=activeRound(),t=activeTheme(),q=activeQuestion();const boardScroll=oldBoard?.dataset.round===r?.id?{top:oldBoard.scrollTop,left:oldBoard.scrollLeft}:null,questionScroll=oldQuestion?.dataset.question===q?.id?oldQuestion.scrollTop:0;roundId=r?.id;themeId=t?.id;questionId=q?.id;$('#app').innerHTML=`<div class="studio-shell"><header class="studio-header"><a class="brand" href="./" data-action="home" aria-label="SIGameMaker — на главную"><img class="brand-logo" src="./assets/logo-horizontal.png" alt="SIGameMaker"></a><span class="studio-header-divider"></span>${btn('pack-settings',`<span>${e(pack.name)}</span>${icon('settings')}`,'studio-pack-name',`title="${e(pack.name)} · Настройки пака" aria-label="Настройки пака: ${e(pack.name)}" aria-haspopup="dialog"`)}<span class="studio-save" id="save-status">${!storageOK?'Не сохранено':saveRevision>savedRevision?'Сохраняем…':'Сохранено на NUC'}</span><div class="studio-history">${btn('undo','↶','icon-button','aria-label="Отменить" '+(!history.length?'disabled':''))}${btn('redo','↷','icon-button','aria-label="Повторить" '+(!future.length?'disabled':''))}</div><nav class="studio-header-actions" aria-label="Действия с паком">${btn('view-media',(collectLibraryMedia(pack).some(item=>oversizedMedia(media.get(item.id)?.size))?'⚠':icon('media'))+'<span>Медиатека</span>','studio-header-button '+(collectLibraryMedia(pack).some(item=>oversizedMedia(media.get(item.id)?.size))?'has-media-warning':''))}${btn('home',icon('home')+'<span>В меню</span>','studio-header-button','aria-label="Вернуться в меню"')}</nav>${btn('export','↓ Экспорт .siq','primary')}</header><div class="studio-round-bar"><nav class="studio-round-tabs" aria-label="Раунды пака">${pack.rounds.map((rr,i)=>`<div class="studio-round-item" data-round-id="${rr.id}" ${rr.id===r?.id?'data-current="true"':''}>${btn('round-handle','⠿','studio-round-handle',`aria-label="Переместить раунд ${e(rr.name)}" title="Перетащите, чтобы изменить порядок · Alt + ← / →" aria-keyshortcuts="Alt+ArrowLeft Alt+ArrowRight" ${pack.rounds.length<2?'disabled':''}`)}${btn('select-round',`<span data-round-number>${rr.type==='final'?'⚑':rr.type==='interlude'?'♪':String(i+1).padStart(2,'0')}</span><span class="studio-round-name">${e(rr.name)}</span>`,'studio-round-tab',`data-id="${rr.id}" ${rr.id===r?.id?'aria-current="true"':''}`)}${btn('round-settings',icon('settings'),'studio-round-settings',`data-id="${rr.id}" aria-label="Настройки раунда ${e(rr.name)}" title="Настройки раунда ${e(rr.name)}"`)}</div>`).join('')}${btn('add-round','+','studio-add-round','aria-label="Добавить раунд" title="Добавить раунд"')}</nav></div><main class="studio-workspace">${board()}${editor()}</main></div>`;$('.studio-round-tabs').scrollLeft=roundScroll;if(oldLogo)$('.studio-header .brand-logo')?.replaceWith(oldLogo);if(boardScroll)$('.studio-board-scroll').scrollTo(boardScroll.left,boardScroll.top);const content=$('.studio-question-content');if(content)content.scrollTop=questionScroll;animateEditorMotion(motionBefore);if(stepWindow.open&&!panelMotion.isClosing(stepWindow))paintStepEditor();}
+function ensurePreviewSelectionVisible(){
+ if(!inWorkspace())return;
+ const board=$('.studio-board-scroll'),cell=board?.querySelector('[aria-current=true]');
+ if(board&&cell){const outer=board.getBoundingClientRect(),inner=cell.getBoundingClientRect();if(inner.top<outer.top)board.scrollTop-=outer.top-inner.top+6;else if(inner.bottom>outer.bottom)board.scrollTop+=inner.bottom-outer.bottom+6;}
+ const list=$('[data-workspace-tabs] nav'),tab=list?.querySelector('[data-current=true]');
+ if(list&&tab){const outer=list.getBoundingClientRect(),inner=tab.getBoundingClientRect();if(inner.left<outer.left)list.scrollLeft-=outer.left-inner.left+4;else if(inner.right>outer.right)list.scrollLeft+=inner.right-outer.right+4;}
+}
+window.addEventListener('resize',()=>requestAnimationFrame(ensurePreviewSelectionVisible));
+function render(){roundDrag?.cancel();revealMotion.stop($('[data-reveal-content]'));revealMotion.stop($('[data-answer-panel]'));document.body.classList.remove('at-merge');if(stepWindow.open&&(screen!=='editor'||activeQuestion()?.id!==stepOwner))closeStepEditor(true);const motionBefore=captureEditorMotion();document.body.classList.toggle('at-home',screen==='home');document.body.classList.toggle('at-setup',screen==='setup');document.body.classList.toggle('at-editor',screen==='editor');if(screen==='setup'){mountSetup($('#app'),{entryOrigin:setupEntryOrigin,entryScene:setupEntryScene,hasDraft:inWorkspace()?false:hasDraft,draftName:pack.name,onCreate:next=>startPack(next,next.name),onCancel:home=>{screen='home';render();if(home&&!inWorkspace())$('#app').replaceChildren(home);},onBackup:async()=>{await loadMedia();return download();}});setupEntryOrigin=null;setupEntryScene=null;return;}if(screen==='home'){$('#app').innerHTML=workspaceHomeHTML();rememberWorkspaceFocus();return;}const roundScroll=$('.studio-round-tabs')?.scrollLeft||0;const oldLogo=$('.studio-header .brand-logo'),oldBoard=$('.studio-board-scroll'),oldQuestion=$('.studio-question-content');const r=activeRound(),t=activeTheme(),q=activeQuestion();const boardScroll=oldBoard?.dataset.round===r?.id?{top:oldBoard.scrollTop,left:oldBoard.scrollLeft}:null,questionScroll=oldQuestion?.dataset.question===q?.id?oldQuestion.scrollTop:0;roundId=r?.id;themeId=t?.id;questionId=q?.id;$('#app').innerHTML=`<div class="studio-shell${inWorkspace()?' workspace-preview':''}"><header class="studio-header"><a class="brand" href="./" data-action="home" aria-label="SIGameMaker — на главную"><img class="brand-logo" src="./assets/logo-horizontal.png" alt="SIGameMaker"></a><span class="studio-header-divider"></span>${btn('pack-settings',`<span>${e(pack.name)}</span>${icon('settings')}`,'studio-pack-name',`title="${e(pack.name)} · Настройки пака" aria-label="Настройки пака: ${e(pack.name)}" aria-haspopup="dialog"`)}<span class="studio-save" id="save-status">${!storageOK?'Не сохранено':saveRevision>savedRevision?'Сохраняем…':'Сохранено на NUC'}</span><div class="studio-history">${btn('undo','↶','icon-button','aria-label="Отменить" '+(!history.length?'disabled':''))}${btn('redo','↷','icon-button','aria-label="Повторить" '+(!future.length?'disabled':''))}</div><nav class="studio-header-actions" aria-label="Действия с паком">${btn('view-media',(collectLibraryMedia(pack).some(item=>oversizedMedia(media.get(item.id)?.size))?'⚠':icon('media'))+'<span>Медиатека</span>','studio-header-button '+(collectLibraryMedia(pack).some(item=>oversizedMedia(media.get(item.id)?.size))?'has-media-warning':''))}${btn('home',icon('home')+'<span>В меню</span>','studio-header-button','aria-label="Вернуться в меню"')}</nav>${btn('export','↓ Экспорт .siq','primary')}</header>${inWorkspace()?workspaceTabsHTML():''}<div class="studio-round-bar"><nav class="studio-round-tabs" aria-label="Раунды пака">${pack.rounds.map((rr,i)=>`<div class="studio-round-item" data-round-id="${rr.id}" ${rr.id===r?.id?'data-current="true"':''}>${btn('round-handle','⠿','studio-round-handle',`aria-label="Переместить раунд ${e(rr.name)}" title="Перетащите, чтобы изменить порядок · Alt + ← / →" aria-keyshortcuts="Alt+ArrowLeft Alt+ArrowRight" ${pack.rounds.length<2?'disabled':''}`)}${btn('select-round',`<span data-round-number>${rr.type==='final'?'⚑':rr.type==='interlude'?'♪':String(i+1).padStart(2,'0')}</span><span class="studio-round-name">${e(rr.name)}</span>`,'studio-round-tab',`data-id="${rr.id}" ${rr.id===r?.id?'aria-current="true"':''}`)}${btn('round-settings',icon('settings'),'studio-round-settings',`data-id="${rr.id}" aria-label="Настройки раунда ${e(rr.name)}" title="Настройки раунда ${e(rr.name)}"`)}</div>`).join('')}${btn('add-round','+','studio-add-round','aria-label="Добавить раунд" title="Добавить раунд"')}</nav></div><main class="studio-workspace">${inWorkspace()?'<div class="workspace-board-stack">'+board()+audiencePreviewHTML()+'</div>':board()}${editor()}</main></div>`;$('.studio-round-tabs').scrollLeft=roundScroll;if(oldLogo)$('.studio-header .brand-logo')?.replaceWith(oldLogo);if(boardScroll)$('.studio-board-scroll').scrollTo(boardScroll.left,boardScroll.top);const content=$('.studio-question-content');if(content)content.scrollTop=questionScroll;if(inWorkspace()&&oldQuestion?.dataset.question!==q?.id)ensurePreviewSelectionVisible();animateEditorMotion(motionBefore);if(stepWindow.open&&!panelMotion.isClosing(stepWindow))paintStepEditor();rememberWorkspaceFocus();}
 function dialog(title,body,foot='',anchor=null){disposeMediaLibrary();disposeMediaLibrary=()=>{};closeStepEditor(true);stopPreviewTimer();previewReading();const d=$('#dialog');if(panelMotion.isClosing(d))closeDialog(true);if(d.open&&d.classList.contains('studio-settings-popover'))closeDialog(true);clearSettingsAnchor();d.className=anchor?'studio-settings-popover':'';d.innerHTML=`<div class="dialog-heading"><h2 id="dialog-title" tabindex="-1" autofocus>${title}</h2>${btn('close-dialog','×','icon-button','aria-label="Закрыть"')}</div>${body}${foot?`<div class="dialog-footer">${foot}</div>`:''}`;d.removeAttribute('aria-label');d.setAttribute('aria-labelledby','dialog-title');if(!d.open)d.showModal();d.querySelector('#dialog-title').focus({preventScroll:true});syncNumberControls(d);if(anchor)anchorSettings(d,anchor);else panelMotion.open(d);}
 function closeDialog(immediate=false){previewStageMotion.stop();const d=$('#dialog'),dispose=disposeMediaLibrary;disposeMediaLibrary=()=>{};stopPreviewTimer();previewReading();importMotion.stop(d);return panelMotion.close(d,{immediate}).then(()=>{dispose();});}
 // Settings keep their focus/keyboard behavior while opening beside their trigger.
@@ -668,6 +900,21 @@ function pointPreviewHTML(q){
  if(pointAnswerError(q)||!media.has(image?.mediaId))return `<p>${e(pointAnswerError(q)||'Загрузите изображение для указания точки')}</p>`;
  return `<div class="studio-point-map"><img src="${url(image.mediaId)}" alt="${e(image.filename)}">${pointMarker(image.point,pointRadius(q))}</div>`;
 }
+function audiencePreviewHTML(){
+ const q=activeQuestion();if(!q)return '';
+ const marker=q.steps.findIndex(s=>s.type==='answer'),split=marker<0?q.steps.length:marker,questionSide=audienceMode==='question';
+ let indices=(questionSide?q.steps.slice(0,split).map((_,i)=>i):q.steps.slice(split+1).map((_,i)=>split+1+i)).filter(i=>stepKind(q.steps[i])!=='replic'&&q.steps[i].type!=='answer');
+ const standardAnswer=!questionSide&&revealMode(q)!=='custom';
+ if(standardAnswer)indices=[];
+ audienceIndex=Math.min(Math.max(0,indices.length-1),Math.max(0,audienceIndex));
+ const content=q.type==='secretNoQuestion'?'<p class="screen-text">Кот без вопроса · начисление очков</p>':standardAnswer?(q.answerType==='point'?pointPreviewHTML(q):'<p class="screen-text">'+e(q.answer||'Ответ не указан')+'</p>'):indices.length?previewContent(q,indices[audienceIndex]):'<p class="screen-text">Нет содержимого</p>';
+ const tabs=['question','answer'].map(mode=>btn('audience-mode',mode==='question'?'Вопрос':'Ответ','audience-mode','data-mode="'+mode+'" aria-pressed="'+(audienceMode===mode)+'"')).join('');
+ return '<section class="workspace-audience" data-audience-preview aria-label="Экран зрителей"><div class="workspace-audience-header"><h2>Экран зрителей</h2><div class="workspace-audience-modes">'+tabs+'</div></div><div class="game-screen workspace-audience-screen"><div class="screen-header"><span>'+e(activeTheme()?.name||'')+'</span><b>'+e(activeRound()?.type==='final'?'Финал':q.price)+'</b></div><div class="screen-content">'+content+(questionSide&&q.options?'<div class="workspace-audience-options">'+q.options.map(o=>'<span>'+e(o.label)+' · '+e(o.text)+'</span>').join('')+'</div>':'')+'</div><div class="screen-brand">'+(questionSide?'ВОПРОС':'РАСКРЫТИЕ ОТВЕТА')+'</div></div><div class="workspace-audience-controls">'+btn('audience-prev','←','secondary',audienceIndex<=0?'disabled':'')+'<span>'+String(indices.length?audienceIndex+1:1)+' / '+String(Math.max(1,indices.length))+'</span>'+btn('audience-next','→','secondary',audienceIndex>=indices.length-1?'disabled':'')+btn('preview','Полный просмотр','secondary')+'</div></section>';
+}
+function refreshAudiencePreview(){
+ const panel=$('[data-audience-preview]');if(!panel)return;
+ const x=document.createElement('template');x.innerHTML=audiencePreviewHTML();panel.replaceWith(x.content.firstElementChild||document.createTextNode(''));
+}
 function showPreview(){
  if(activeQuestion()?.type==='secretNoQuestion')return toast('В этом типе кота нет показа вопроса. Получателю начисляются очки.');
  previewStageMotion.stop();
@@ -724,8 +971,20 @@ function remove(type,id,ownerRoundId=activeRound()?.id){
 }
 
 const actions={
+ 'workspace-migrate':()=>migrateWorkspace(),
+ 'workspace-open':b=>openWorkspaceDraft(b.dataset.id),
+ 'workspace-close':b=>closeWorkspaceTab(b.dataset.id),
+ 'workspace-library':()=>dialog('Мои паки',workspaceLibraryHTML(),btn('close-dialog','Закрыть','secondary')),
+ 'workspace-reports':()=>showWorkspaceReports(),
+ 'workspace-original':b=>showWorkspaceOriginal(b.dataset.id),
+ 'workspace-download-original':b=>downloadWorkspaceOriginal(b),
+ 'workspace-new':()=>startPack(initial(false),'Новый пак'),
+ 'workspace-rescue':()=>rescueWorkspace(),
+ 'audience-mode':b=>{audienceMode=b.dataset.mode;audienceIndex=0;refreshAudiencePreview();},
+ 'audience-prev':()=>{audienceIndex=Math.max(0,audienceIndex-1);refreshAudiencePreview();},
+ 'audience-next':()=>{audienceIndex++;refreshAudiencePreview();},
  'nudge-number':nudgeNumber,
- 'close-dialog':()=>{pendingImport=null;closeDialog();},
+ 'close-dialog':()=>{cancelPendingImport();closeDialog();},
  'toggle-gif':b=>{
   const play=b.getAttribute('aria-pressed')!=='true';
   b.setAttribute('aria-pressed',String(play));
@@ -752,8 +1011,8 @@ const actions={
  'toggle-step-options':b=>{const options=b.closest('.studio-step-options');setStepOptions(options,!options.classList.contains('is-open'));},
  'close-step-editor':()=>closeStepEditor(),
 'view-media':()=>openMediaLibrary(),
- 'select-round':b=>{const r=pack.rounds.find(r=>r.id===b.dataset.id);select(r,r.themes[0],r.themes[0]?.questions[0]);render();},
- 'board-question':b=>{themeId=b.dataset.theme;questionId=b.dataset.id;previewIndex=0;render();},
+ 'select-round':b=>{const r=pack.rounds.find(r=>r.id===b.dataset.id);if(!r)return;const saved=inWorkspace()?workspaceUI.selections[workspaceDoc.id]?.rounds?.[r.id]:null,t=r.themes.find(t=>t.id===saved?.themeId)||r.themes[0],q=t?.questions.find(q=>q.id===saved?.questionId)||t?.questions[0];select(r,t,q);render();},
+ 'board-question':b=>{themeId=b.dataset.theme;questionId=b.dataset.id;previewIndex=0;audienceMode='question';audienceIndex=0;render();if(inWorkspace()&&matchMedia('(max-width:760px)').matches)$('[data-audience-preview]')?.scrollIntoView({block:'nearest'});},
  'add-round':b=>roundPicker(b),'create-round':b=>createEditorRound(b.dataset.type),
  'add-theme':()=>{const r=activeRound();if(!r)return actions['add-round']();let t;try{t=newRoundTheme(pack,r);}catch(err){toast(err.message);return;}snapshot();r.themes.push(t);select(r,t,t.questions[0]);changed();if(r.type==='final'){const title=$('#final-theme-title');title?.focus({preventScroll:true});title?.select();}else settings('theme');},
  'add-question':()=>{const r=activeRound(),t=activeTheme();if(!t)return actions['add-theme']();if(!canAddQuestion(r,t))return;let price;try{price=newQuestionPrice(pack,r,t.questions.length);}catch(err){toast(err.message);return;}snapshot();const q=question(price);t.questions.push(q);questionId=q.id;changed();},
@@ -794,7 +1053,7 @@ const actions={
  'select-question-type':b=>{const d=$('#dialog'),r=pack.rounds.find(r=>r.id===d.dataset.round),q=settingsTarget('question',d.dataset.question,d.dataset.round),type=b.dataset.type==='stake'&&q&&isAuction(q)?questionType(q):b.dataset.type;if(!q||r?.type==='final'||!Object.hasOwn(questionTypes,type))return;const different=questionType(q)!==type;const closing=closeDialog();if(different){snapshot();q.type=type;focused=false;changed();}closing.then(()=>$('#question-type')?.focus({preventScroll:true}));},
  'create-pack':()=>createPackForm(),
  'merge-packs':()=>openMerger(),
- 'home':async()=>{await saveQueue.catch(()=>{});screen='home';render();},
+ 'home':async()=>{if(inWorkspace()&&!await flushWorkspace())return;await saveQueue.catch(()=>{});screen='home';render();},
  'resume-pack':()=>enterEditor(),
  'open-demo':()=>openDemo(),
  'export':()=>showValidation(true),'import':()=>$('#import-file').click(),
@@ -894,14 +1153,28 @@ document.addEventListener('change',ev=>{const el=ev.target;if(!el.matches('[data
 document.addEventListener('change',ev=>{if(ev.target.matches('[data-option],[data-option-key],[data-field],[data-step-field],[data-theme-field]')){focused=false;}});
 document.addEventListener('keydown',ev=>{if((ev.metaKey||ev.ctrlKey)&&ev.key.toLowerCase()==='z'&&!ev.target.matches('input,textarea')&&!$('#dialog').open&&screen==='editor'){ev.preventDefault();actions[ev.shiftKey?'redo':'undo']();}});
 $('#dialog').addEventListener('close',()=>{if($('#dialog').open)return;previewStageMotion.stop();previewReading();disposeMediaLibrary();disposeMediaLibrary=()=>{};importMotion.stop($('#dialog'));if(!importingPack)pendingImport=null;clearSettingsAnchor();stopPreviewTimer();$('#dialog').querySelectorAll('audio,video').forEach(player=>player.pause());});
-$('#dialog').addEventListener('cancel',ev=>{ev.preventDefault();if($('#dialog').classList.contains('import-review-dialog'))pendingImport=null;closeDialog();});
+$('#dialog').addEventListener('cancel',ev=>{ev.preventDefault();if($('#dialog').classList.contains('import-review-dialog'))cancelPendingImport();closeDialog();});
 // A click on the transparent backdrop dismisses compact settings, not clicks inside or text selection dragged outside.
 let compactPointerOutside=false;
 function outsideCompactDialog(ev){const d=$('#dialog'),r=d.getBoundingClientRect();return d.open&&d.classList.contains('studio-settings-popover')&&ev.target===d&&(ev.clientX<r.left||ev.clientX>r.right||ev.clientY<r.top||ev.clientY>r.bottom);}
 $('#dialog').addEventListener('pointerdown',ev=>{compactPointerOutside=outsideCompactDialog(ev);});
 $('#dialog').addEventListener('click',ev=>{if(compactPointerOutside&&outsideCompactDialog(ev))closeDialog();compactPointerOutside=false;});
-$('#media-file').addEventListener('change',async ev=>{const file=ev.target.files[0];ev.target.value='';if(!file||!uploadTarget)return;if(file.size>100*1024*1024)return toast('Выберите файл до 100 МБ');const {q,id}=uploadTarget,s=q.steps.find(s=>s.id===id);if(!s)return;const current=()=>questions(pack).includes(q)&&q.steps.includes(s);if(!current())return toast('Загрузка отменена: вопрос или шаг изменён.');const allowed={image:['png','jpg','jpeg','webp','gif'],audio:['mp3','wav','ogg'],video:['mp4','webm']};if(!allowed[s.type].includes(file.name.split('.').pop().toLowerCase()))return toast('Формат файла не подходит для этого шага');const mediaId=uid();pendingMedia.add(mediaId);try{await storage.putMedia(mediaId,file);if(!current())return toast('Загрузка отменена: вопрос или шаг изменён.');snapshot();media.set(mediaId,file);delete s.point;s.mediaId=mediaId;s.filename=file.name;s.value='';changed();toast('Файл добавлен и сохранён на NUC');}catch{toast('Не удалось сохранить файл. Проверьте доступность и свободное место NUC.');}finally{pendingMedia.delete(mediaId);}});
-let importingPack=false,pendingImport=null;
+$('#media-file').addEventListener('change',async ev=>{const file=ev.target.files[0];ev.target.value='';if(!file||!uploadTarget)return;if(file.size>100*1024*1024)return toast('Выберите файл до 100 МБ');const {q,id}=uploadTarget,s=q.steps.find(s=>s.id===id);if(!s)return;const current=()=>questions(pack).includes(q)&&q.steps.includes(s);if(!current())return toast('Загрузка отменена: вопрос или шаг изменён.');const allowed={image:['png','jpg','jpeg','webp','gif'],audio:['mp3','wav','ogg'],video:['mp4','webm']};if(!allowed[s.type].includes(file.name.split('.').pop().toLowerCase()))return toast('Формат файла не подходит для этого шага');const mediaId=uid();pendingMedia.add(mediaId);try{if(inWorkspace())await workspaceClient.storeMedia(file);else await storage.putMedia(mediaId,file);if(!current())return toast('Загрузка отменена: вопрос или шаг изменён.');snapshot();media.set(mediaId,file);delete s.point;s.mediaId=mediaId;s.filename=file.name;s.value='';changed();toast('Файл добавлен и сохранён на NUC');}catch{toast('Не удалось сохранить файл. Проверьте доступность и свободное место NUC.');}finally{pendingMedia.delete(mediaId);}});
+let importingPack=false,pendingImport=null,queuedImport=null;
+function settleImportQueue(){if(!inWorkspace())return;updateWorkspaceTabs();if(queuedImport){const file=queuedImport;queuedImport=null;if(!pendingImport)queueMicrotask(()=>openPackFile(file));else toast('Сначала завершите проверку текущего пака, затем откройте следующий.');}}
+function importReportData(state,details={}){return {issueCount:state?.issues?.length||0,issues:(state?.issues||[]).slice(0,120).map(i=>({code:String(i.code||'unknown').slice(0,100),location:String(i.location||'').slice(0,180),message:String(i.message||'').slice(0,500)})),summary:state?.summary||{},...details};}
+async function finalizeOriginal(session,status,report){
+ if(!inWorkspace()||!session?.retain)return null;
+ if(!session.attempt||session.attemptFinalized){session.attempt=await workspaceClient.beginImport(session.file,{retain:true});session.attemptFinalized=false;}
+ await workspaceClient.finishImport(session.attempt.id,{status,report});session.attemptFinalized=true;
+ return session.attempt.id;
+}
+function cancelPendingImport(){
+ const session=pendingImport;pendingImport=null;
+ if(session?.attempt&&!session.attemptFinalized)workspaceClient.cancelImport(session.attempt.id,{report:{reason:'cancelled'}}).catch(error=>toast('Отчёт не сохранён: '+error.message));
+}
+async function reportImportFailure(session,error){if(session?.attempt&&(!session.attemptFinalized||session.acceptedOriginal&&!session.draftCreated))try{await finalizeOriginal(session,'failed',importReportData({issues:error?.issues||[]},{reason:String(error?.message||'failed').slice(0,300)}));}catch(err){toast('Отчёт не сохранён: '+err.message);}}
+
 async function showImportReview(session,state,{row=null}={}){
  const d=$('#dialog'),updating=d.open&&d.classList.contains('import-review-dialog');
  const valid=()=>pendingImport===session&&d.open&&d.classList.contains('import-review-dialog')&&!panelMotion.isClosing(d);
@@ -921,14 +1194,23 @@ async function openReviewedPack(button){
  if(!session?.state?.result||importingPack||Number(button.dataset.revision)!==session.state.revision)return;
  importingPack=true;const label=button.textContent;button.disabled=true;button.setAttribute('aria-busy','true');button.textContent='Открываем…';
  try{await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));if(pendingImport===session)await finishImport(session,session.state);}
- catch(error){dialog('Не удалось открыть пак',importFailureReport(error,session.filename,session.fileSize),btn('close-dialog','Понятно','primary'));}
- finally{importingPack=false;if(button.isConnected){button.disabled=false;button.removeAttribute('aria-busy');button.textContent=label;}}
+ catch(error){await reportImportFailure(session,error);dialog('Не удалось открыть пак',importFailureReport(error,session.filename,session.fileSize),btn('close-dialog','Понятно','primary'));}
+ finally{importingPack=false;settleImportQueue();if(button.isConnected){button.disabled=false;button.removeAttribute('aria-busy');button.textContent=label;}}
 }
 async function finishImport(session,state){
  const result=state.result;if(pendingImport!==session)return;
+ const warnings=await verifyImportHashes(result);if(warnings.length&&!confirm(warnings.map(w=>w.message).join('\n')+'\nПродолжить импорт копии?')){cancelPendingImport();closeDialog();return;}
  const incoming=questions(result.pack);
  const filled=incoming.filter(q=>q.steps.some(st=>st.mediaId||st.value?.trim())).length;
  if(!filled&&!incoming.some(q=>q.type==='secretNoQuestion'||q.answer?.trim()||q.wrong?.trim()||q.alternatives?.trim()))throw Error('В паке нет текста вопросов, ответов или медиа. Проверьте исходный .siq. Пустая копия не заменит черновик.');
+ if(inWorkspace()){
+  if(!await flushWorkspace())throw Error('Сначала сохраните изменения текущего пака.');
+  const originalImportId=await finalizeOriginal(session,'accepted',importReportData(state,{questions:incoming.length,media:result.media.size,warnings:warnings.map(w=>({code:w.code,count:w.count})),repairs:result.repairs?.length||0}));session.acceptedOriginal=Boolean(originalImportId);
+  if(pendingImport!==session)return;
+  for(const q of incoming)q.steps=ensureAnswerStep(q.steps);
+  await createWorkspaceDraft(result.pack,result.media,originalImportId);session.draftCreated=true;
+  pendingImport=null;await closeDialog(true);await importMotion.revealEditor($('#app'));toast('Пак открыт отдельным черновиком');return;
+ }
  if(hasDraft&&!confirm(`Прочитано вопросов с содержимым: ${filled} из ${incoming.length}. С ответами: ${incoming.filter(q=>q.answer?.trim()).length}. Медиа: ${result.media.size}.\nОткрыть «${result.pack.name}» вместо черновика «${pack.name}»? Для отдельной копии сначала скачайте текущий пак. Замену можно отменить в редакторе.`)){pendingImport=null;closeDialog();return;}
  for(const id of result.media.keys())pendingMedia.add(id);
  try{
@@ -959,8 +1241,8 @@ async function resolveImportIssue(button,action){
   if(!state||pendingImport!==session)return;
   session.edited=true;
   await showImportReview(session,state,{row:button.closest('li')});
- }catch(error){dialog('Не удалось открыть пак',importFailureReport(error,session.filename,session.fileSize),btn('close-dialog','Понятно','primary'));}
- finally{importingPack=false;if(button.isConnected){button.disabled=false;button.removeAttribute('aria-busy');button.textContent=label;}}
+ }catch(error){await reportImportFailure(session,error);dialog('Не удалось открыть пак',importFailureReport(error,session.filename,session.fileSize),btn('close-dialog','Понятно','primary'));}
+ finally{importingPack=false;settleImportQueue();if(button.isConnected){button.disabled=false;button.removeAttribute('aria-busy');button.textContent=label;}}
 }
 function importFailureReport(error,filename,fileSize=0){
  const issues=error?.issues?.length?error.issues:[{location:'Импорт',code:error?.code||'operation-failed',message:error?.message||'Неизвестная ошибка'}];
@@ -976,30 +1258,43 @@ function downloadImportReport(){
  link.href=href;link.download=`${session.filename.replace(/\.siq$/i,'').replace(/[^\p{L}\p{N}._-]+/gu,'-')||'siq'}-import-report.txt`;link.click();setTimeout(()=>URL.revokeObjectURL(href),1000);toast('Отчёт содержит имена файлов и сообщения об ошибках. Проверьте его перед отправкой.');
 }
 async function openPackFile(file){
- if(!file||importingPack)return;
+ if(!file)return;if(importingPack){if(inWorkspace()){queuedImport=file;toast('Следующий пак будет открыт после текущего.');}return;}
  if(!/\.siq$/i.test(file.name))return toast('Выберите файл пака в формате .siq');
  if(file.size>250*1024*1024)return dialog('Не удалось открыть пак',importReportHTML(new Error('Пак больше 250 МБ. Разделите его на несколько паков.'),file.name),btn('close-dialog','Понятно','primary'));
- importingPack=true;pendingImport=null;
+ importingPack=true;pendingImport=null;if(inWorkspace())updateWorkspaceTabs();
  try{
-  const session={filename:file.name,fileSize:file.size,review:createImportReview(new Uint8Array(await file.arrayBuffer())),edited:false};
-  pendingImport=session;const state=session.review.scan();
-  if(state.result)await finishImport(session,state);else await showImportReview(session,state);
- }catch(error){dialog('Не удалось открыть пак',importFailureReport(error,file.name,file.size),btn('close-dialog','Понятно','primary'));}
- finally{importingPack=false;}
+  const session={filename:file.name,fileSize:file.size,file,edited:false,retain:inWorkspace()&&workspaceUI.retain};
+  pendingImport=session;
+  if(session.retain)session.attempt=await workspaceClient.beginImport(file,{retain:true});
+  session.review=createImportReview(new Uint8Array(await file.arrayBuffer()));
+  const state=session.review.scan();session.state=state;
+  if(state.result)await finishImport(session,state);
+  else {if(session.retain)await finalizeOriginal(session,state.issues.some(i=>i.target||i.canRepair||i.canSkipInfo)?'review':'failed',importReportData(state));await showImportReview(session,state);}
+ }catch(error){await reportImportFailure(pendingImport,error);dialog('Не удалось открыть пак',importFailureReport(error,file.name,file.size),btn('close-dialog','Понятно','primary'));}
+ finally{importingPack=false;settleImportQueue();}
 }
 $('#import-file').addEventListener('change',ev=>{const file=ev.target.files[0];ev.target.value='';openPackFile(file);});
 installWelcomeDrop({enabled:()=>screen==='home'&&!$('#dialog').open&&!importingPack,onFile:openPackFile,onError:toast});
 window.addEventListener('beforeunload',ev=>{if(!storageOK||saveRevision>savedRevision){ev.preventDefault();ev.returnValue='';}});
-async function loadMedia(){if(mediaLoaded)return;if(!storageOK&&!hasDraft){mediaLoaded=true;return;}try{media=await storage.getMedia((i,total)=>{
+async function loadMedia(){if(inWorkspace()||mediaLoaded)return;if(!storageOK&&!hasDraft){mediaLoaded=true;return;}try{media=await storage.getMedia((i,total)=>{
  const button=$('[data-action="resume-pack"] .draft-continue');if(button&&opening)button.textContent=`Загрузка медиа · ${i} из ${total}`;
  });mediaLoaded=true;}catch(error){storageOK=false;toast(error.message||'Не удалось восстановить медиафайлы черновика.');throw error;}}
 function ensurePackAnswers(){let repaired=false;for(const q of questions(pack)){const next=ensureAnswerStep(q.steps);if(next!==q.steps){if(!repaired)snapshot();repaired=true;q.steps=next;}}return repaired;}
 async function enterEditor(){if(opening)return;opening=true;try{await loadMedia();const repaired=ensurePackAnswers();screen='editor';if(repaired)changed();else render();await importMotion.revealEditor($('#app'));trackGoal('draft_resume');}catch(err){if(screen==='home')render();toast(err.message);}finally{opening=false;}}
 function createPackForm(){setupEntryOrigin=$('[data-action="create-pack"]')?.getBoundingClientRect()||null;setupEntryScene=captureSetupHome($('.welcome-page'));if($('#dialog').open)closeDialog(true);screen='setup';render();window.scrollTo(0,0);}
-async function startPack(next,name,isDemo=false){if(opening)return;opening=true;try{await loadMedia();if(hasDraft)snapshot();next.name=name;pack=next;for(const q of questions(pack))q.steps=ensureAnswerStep(q.steps);select(pack.rounds[0],pack.rounds[0]?.themes[0],pack.rounds[0]?.themes[0]?.questions[0]);closeDialog();screen='editor';changed();await importMotion.revealEditor($('#app'));if(!isDemo)trackGoal('pack_create');}catch(err){toast(err.message);}finally{opening=false;}}
-async function openDemo(){if(hasDraft&&!confirm(`Открыть пример вместо черновика «${pack.name}»? Для отдельной копии сначала скачайте текущий пак. Замену можно отменить в редакторе.`))return;await startPack(initial(true),'Хороший вечер',true);}
+async function startPack(next,name,isDemo=false){if(opening)return;opening=true;try{if(inWorkspace()){next.name=name;for(const q of questions(next))q.steps=ensureAnswerStep(q.steps);await createWorkspaceDraft(next);closeDialog();if(!isDemo)trackGoal('pack_create');return;}await loadMedia();if(hasDraft)snapshot();next.name=name;pack=next;for(const q of questions(pack))q.steps=ensureAnswerStep(q.steps);select(pack.rounds[0],pack.rounds[0]?.themes[0],pack.rounds[0]?.themes[0]?.questions[0]);closeDialog();screen='editor';changed();await importMotion.revealEditor($('#app'));if(!isDemo)trackGoal('pack_create');}catch(err){toast(err.message);}finally{opening=false;}}
+async function openDemo(){if(!inWorkspace()&&hasDraft&&!confirm(`Открыть пример вместо черновика «${pack.name}»? Для отдельной копии сначала скачайте текущий пак. Замену можно отменить в редакторе.`))return;await startPack(initial(true),'Хороший вечер',true);}
+if(inWorkspace()){
+ pack=initial(false);mediaLoaded=true;
+ const id=workspaceCatalog.find(d=>d.id===workspaceUI.active&&!workspaceUI.closed.includes(d.id))?.id||workspaceCatalog.find(d=>!workspaceUI.closed.includes(d.id))?.id;
+ if(id)try{applyWorkspaceDoc(await workspaceClient.load(id));}catch(error){toast(error.message);screen='home';render();}
+ else render();
+ startWorkspaceWatch();
+}else{
 try{await storage.openDB();const draft=await storage.getDraft();hasDraft=!!draft;pack=draft||initial(false);if(draft)questions(pack).forEach(restoreQuestionDraft);}catch{pack=initial(false);storageOK=false;toast('Хранилище NUC недоступно. Скачивайте .siq для сохранения работы.');}if(storageOK&&!hasDraft&&await tryAutomaticRecovery(storage,location.origin,location.search)){const recovered=await storage.getDraft();if(recovered){pack=recovered;hasDraft=true;questions(pack).forEach(restoreQuestionDraft);}toast('Черновики перенесены со старого адреса.');}const legacyEntry=storageOK?await planLegacyEntry(storage,location.origin,location.search):null;if(legacyEntry&&!legacyEntry.hasDrafts){location.replace(legacyEntry.target+'/');await new Promise(()=>{});}if(storageOK)try{await storage.pruneMedia([pack]);}catch{storageOK=false;toast('Не удалось прочитать данные NUC. Скачайте резервную копию пака.');}select(pack.rounds[0],pack.rounds[0]?.themes[0],pack.rounds[0]?.themes[0]?.questions[0]);render();
 if(legacyEntry?.hasDrafts)offerLegacyMove({target:legacyEntry.target,storage});
+}
+
 
 
 function fitText(el){
@@ -1024,6 +1319,7 @@ function animatePreview(st){
 
 window.addEventListener('resize',()=>truncatePreviewSummaries($('#dialog .demo-sidebar ol')));
 
+document.addEventListener('change',ev=>{if(ev.target.matches('[data-workspace-retain]')){workspaceUI.retain=ev.target.checked;writeWorkspaceUI();}});
 document.addEventListener('input',ev=>{const control=ev.target.closest('.studio-number-control');if(control)syncNumberControls(control.parentElement);});
 
 document.addEventListener('input',event=>{if(event.target.matches('[data-theme-field="name"]'))saveFinalThemeName(event.target);});
