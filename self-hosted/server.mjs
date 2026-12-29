@@ -1,6 +1,6 @@
 import http from 'node:http';
 import fs from 'node:fs/promises';
-import {createReadStream,createWriteStream} from 'node:fs';
+import {createReadStream,createWriteStream,openAsBlob} from 'node:fs';
 import {createHash,randomUUID} from 'node:crypto';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
@@ -8,12 +8,15 @@ import {Transform} from 'node:stream';
 import {pipeline} from 'node:stream/promises';
 import {WorkspaceStore,draftFields,workspaceError} from './workspace-store.mjs';
 import {OriginalArchiveStore,MAX_IMPORT_JSON} from './original-archive-store.mjs';
+import {applyWorkspaceOperations} from './workspace-ops.mjs';
+import {exportSIQ} from './web/siq.js';
+import {issues} from './web/model.js';
 
 const root=path.dirname(fileURLToPath(import.meta.url));
 const web=path.join(root,'web');
 const data=path.resolve(process.env.DATA_DIR||path.join(root,'data'));
 const blobs=path.join(data,'blobs'), history=path.join(data,'history'), statePath=path.join(data,'state.json');
-const MAX_BLOB=128*1024*1024,MAX_STATE=32*1024*1024,MAX_HISTORY=50;
+const MAX_BLOB=128*1024*1024,MAX_STATE=32*1024*1024,MAX_HISTORY=50,MAX_PROBE=512,MAX_EXPORT=250*1024*1024;
 const sha=/^[a-f0-9]{64}$/;
 await fs.mkdir(blobs,{recursive:true});await fs.mkdir(history,{recursive:true});
 let state={revision:0,current:null,media:[],merge:null};
@@ -69,6 +72,42 @@ function requireWorkspace(){
 function requireMigrated(){
  if(!workspace.migrated)throw workspaceError(409,'Explicit migration is required','workspace_uninitialized');
 }
+// The immutable media store uses content addresses, not only file names.
+// Check the actual SHA at download, reuse, and export boundaries; ordinary
+// autosaves only check regular-file references to avoid rereading all media.
+async function verifyMediaBlob(key,{allowMissing=false}={}){
+ const file=path.join(blobs,key);let stat;
+ try{stat=await fs.lstat(file);}catch(e){if(e.code==='ENOENT'){if(allowMissing)return null;throw workspaceError(404,'Media not found','missing_media');}throw e;}
+ if(!stat.isFile()||stat.size>MAX_BLOB)throw workspaceError(409,'Invalid media blob','media_corrupt');
+ const digest=createHash('sha256');let bytes=0;
+ for await(const chunk of createReadStream(file)){bytes+=chunk.length;if(bytes>MAX_BLOB)throw workspaceError(409,'Media blob changed','media_corrupt');digest.update(chunk);}
+ if(bytes!==stat.size||digest.digest('hex')!==key)throw workspaceError(409,'Media checksum mismatch','media_corrupt');
+ return {file,size:bytes};
+}
+// Snapshot export uses the actual Maker serializer, with exact revision
+// and verified content-addressed media. Bound concurrent export memory.
+let exporting=false;
+async function exportDraft(doc){
+ if(!doc.current)throw workspaceError(400,'Draft does not contain a pack','invalid_model');
+ const refs=new Map(doc.media),files=new Map(),ids=new Set();
+ const p=doc.current;
+ for(const r of p.rounds)for(const t of r.themes)for(const q of t.questions)
+  for(const step of q.steps)if(step.mediaId)ids.add(step.mediaId);
+ if(p.siqMetadata?.logoMedia?.mediaId)ids.add(p.siqMetadata.logoMedia.mediaId);
+ for(const step of p.siqMetadata?.extraMedia??[])if(step.mediaId)ids.add(step.mediaId);
+ let total=0;
+ for(const id of ids){
+  const ref=refs.get(id);
+  if(!ref||!sha.test(ref.__quizBlob))throw workspaceError(409,'Draft media reference is missing','missing_media');
+  const blob=await verifyMediaBlob(ref.__quizBlob,{allowMissing:true});
+  if(!blob)throw workspaceError(409,'Draft media blob is missing','missing_media');
+  if((total+=blob.size)>MAX_EXPORT)throw workspaceError(413,'Pack media exceeds 250 MiB','export_too_large');
+  files.set(id,await openAsBlob(blob.file,{type:ref.type}));
+ }
+ const problems=issues(p,files);
+ if(problems.length)throw workspaceError(400,'Pack is not ready for export: '+problems.length+' editor issues','export_not_ready');
+ try{return await exportSIQ(p,files);}catch(e){throw workspaceError(400,'Maker export rejected: '+e.message,'export_invalid');}
+}
 const mime={'.html':'text/html; charset=utf-8','.js':'text/javascript; charset=utf-8','.css':'text/css; charset=utf-8','.png':'image/png','.jpg':'image/jpeg','.svg':'image/svg+xml','.json':'application/json','.txt':'text/plain; charset=utf-8','.xml':'application/xml'};
 const policy="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; media-src 'self' blob:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'";
 const server=http.createServer(async(req,res)=>{
@@ -109,6 +148,16 @@ const server=http.createServer(async(req,res)=>{
      });
     }
     requireMigrated();
+    if(pathname==='/api/workspace/context'){
+     if(req.method==='GET'){
+      const session=new URL(req.url,'http://localhost').searchParams.get('session');
+      return json(res,200,workspace.context(session));
+     }
+     if(req.method==='PUT'){
+      const input=await readJson(req);
+      return await lock(async()=>json(res,200,await workspace.setContext(input)));
+     }
+    }
     const originalMatch=pathname.match(/^\/api\/workspace\/originals\/([a-f0-9]{64})$/);
     if(originalMatch){
      const key=originalMatch[1];
@@ -142,13 +191,30 @@ const server=http.createServer(async(req,res)=>{
      const input=await readJson(req);
      return await lock(async()=>json(res,201,await workspace.create(draftFields(input,{create:true}))));
     }
-    const draftMatch=pathname.match(/^\/api\/workspace\/drafts\/([a-f0-9-]+)(\/(?:history|restore|duplicate))?$/);
+    const draftMatch=pathname.match(/^\/api\/workspace\/drafts\/([a-f0-9-]+)(\/(?:history|restore|duplicate|apply|export))?$/);
     if(draftMatch){
      const [,id,action]=draftMatch;
      if(!action&&req.method==='GET')return await lock(async()=>json(res,200,await workspace.get(id)));
      if(!action&&req.method==='PUT'){
       const input=await readJson(req);
       return await lock(async()=>json(res,200,await workspace.update(id,input)));
+     }
+     if(action==='/apply'&&req.method==='POST'){
+      const input=await readJson(req);
+      return await lock(async()=>json(res,200,await workspace.apply(id,input,applyWorkspaceOperations)));
+     }
+     if(action==='/export'&&req.method==='GET'){
+      const revisionText=new URL(req.url,'http://localhost').searchParams.get('revision');
+      if(!revisionText||!/^\d+$/.test(revisionText))throw error(400,'Exact revision required');
+      if(exporting)throw workspaceError(429,'Another export is in progress','export_busy');
+      exporting=true;
+      try{
+       const doc=await lock(()=>workspace.requireRevision(id,Number(revisionText)));
+       const bytes=await exportDraft(doc);
+       if(res.destroyed)return;
+       res.writeHead(200,{'Content-Type':'application/zip','Content-Length':bytes.length,'Content-Disposition':'attachment; filename="workspace-'+doc.id+'-r'+doc.revision+'.siq"'});
+       return await new Promise(resolve=>{res.once('finish',resolve);res.once('close',resolve);res.end(bytes);if(res.writableFinished||res.destroyed)resolve();});
+      }finally{exporting=false;}
      }
      if(action==='/history'&&req.method==='GET')return json(res,200,workspace.history(id));
      if(action==='/restore'&&req.method==='POST'){
@@ -167,12 +233,22 @@ const server=http.createServer(async(req,res)=>{
     }
     throw error(404,'Unknown workspace preview endpoint');
    }
+   if(pathname==='/api/blobs/exists'&&req.method==='POST'){
+    const body=await readJson(req),keys=body?.hashes;
+    if(!Array.isArray(keys)||keys.length>MAX_PROBE||keys.some(key=>typeof key!=='string'||!sha.test(key)))throw error(400,'Invalid media hashes');
+    const unique=[...new Set(keys)],found=[];
+    for(let offset=0;offset<unique.length;offset+=4){
+     const chunk=unique.slice(offset,offset+4),present=await Promise.all(chunk.map(key=>verifyMediaBlob(key,{allowMissing:true})));
+     for(let i=0;i<chunk.length;i++)if(present[i])found.push(chunk[i]);
+    }
+    return json(res,200,{exists:found});
+   }
    const match=pathname.match(/^\/api\/blob\/([a-f0-9]{64})$/);
    if(match){
     const key=match[1],file=path.join(blobs,key);
     if(req.method==='GET'||req.method==='HEAD'){
-     if(!await exists(file))throw error(404,'Media not found');const stat=await fs.stat(file);
-     res.writeHead(200,{'Content-Type':'application/octet-stream','Content-Length':stat.size});
+     const blob=await verifyMediaBlob(key);
+     res.writeHead(200,{'Content-Type':'application/octet-stream','Content-Length':blob.size});
      if(req.method==='HEAD')return res.end();return await pipeline(createReadStream(file),res);
     }
     if(req.method==='PUT'){
@@ -183,7 +259,9 @@ const server=http.createServer(async(req,res)=>{
       await pipeline(req,limiter,createWriteStream(temp,{flags:'wx',mode:0o600}));
       if(hash.digest('hex')!==key)throw error(400,'Media checksum mismatch');
       const h=await fs.open(temp,'r');try{await h.sync();}finally{await h.close();}
-      if(!await exists(file))await fs.rename(temp,file);
+      // A duplicate stream is checked before reuse; never replace an
+      // existing content address, including a corrupted one.
+      try{await fs.link(temp,file);}catch(e){if(e.code!=='EEXIST')throw e;await verifyMediaBlob(key);}
       const d=await fs.open(blobs,'r');try{await d.sync();}finally{await d.close();}
       return json(res,200,{ok:true});
      }finally{await fs.rm(temp,{force:true});}
@@ -200,6 +278,7 @@ const server=http.createServer(async(req,res)=>{
   const body={error:e.status?e.message:'Server save failed; preserve your local export and check server logs'};
   if(e.status&&typeof e.code==='string')body.code=e.code;
   if(e.status&&Number.isSafeInteger(e.revision))body.revision=e.revision;
+  if(e.status&&Number.isSafeInteger(e.operationIndex))body.operationIndex=e.operationIndex;
   if(!res.headersSent&&!res.destroyed)json(res,status,body);else if(!res.destroyed)res.destroy();
   if(requestPath.startsWith('/api/')&&(status>=500||req.method==='PUT'||req.method==='POST'))console.error(`[api-error] ${req.method} ${requestPath} HTTP ${status}: ${e.code||e.message||e.name}`);
   else if(!e.status)console.error(`[server-error] ${req.method} ${requestPath}: ${e.code||e.message||e.name}`);
