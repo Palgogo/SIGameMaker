@@ -42,6 +42,16 @@ def write(path, data, executable=False):
 def tree(root):
     return sorted(root.rglob("*"), key=lambda p:p.relative_to(root).as_posix())
 
+def check_tag_order(tag, existing):
+    match = TAG_RE.fullmatch(tag)
+    if not match:
+        raise ValueError("invalid release tag")
+    date, seq = match.groups()
+    for other in existing:
+        candidate = TAG_RE.fullmatch(other)
+        if candidate and candidate[1] == date and int(candidate[2]) > int(seq):
+            raise ValueError("release sequence is below an existing same-day tag")
+
 def version(commit, tag, sequence):
     stamp = int(git("show", "-s", "--format=%ct", commit))
     if tag:
@@ -52,6 +62,7 @@ def version(commit, tag, sequence):
         dt.date.fromisoformat(date.replace(".", "-"))
         if git("rev-parse", f"refs/tags/{tag}^{{commit}}") != commit:
             raise ValueError("tag does not identify the selected commit")
+        check_tag_order(tag, git("tag", "--list", f"v{date}.*").splitlines())
     else:
         date = dt.datetime.fromtimestamp(stamp, dt.timezone.utc).strftime("%Y.%m.%d")
         if not sequence or not re.fullmatch(r"[1-9][0-9]{0,8}", sequence):

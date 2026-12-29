@@ -30,6 +30,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends dpkg-dev zstd
           python3 --version; dpkg-deb --version | head -1; zstd --version
+          python3 packaging/linux/test_build.py
       - name: Exact source and release version
         env:
           REF: ${{ github.ref }}
@@ -105,6 +106,10 @@ jobs:
               if [[ $(vercmp "$VA" "$VB") == 1 ]]; then T="$A"; A="$B"; B="$T"; T="$VA"; VA="$VB"; VB="$T"; fi
               test "$(vercmp "$VA" "$VB")" = -1
               version(){ sed -E "s/^([0-9.]+)\.[0-9]+\.g([0-9a-f]{7})-1$/\1+g\2/" <<<"$1"; }
+              # The pinned minimal base does not include every runtime dependency.
+              # Use a dated official archive, full sync/upgrade in this disposable container.
+              printf "%s\n" "Server = https://archive.archlinux.org/repos/2026/12/28/\$repo/os/\$arch" >/etc/pacman.d/mirrorlist
+              pacman -Syyuu --noconfirm --needed curl diffutils gcc-libs
               useradd -m tester
               pacman -U --noconfirm "$A"
               test "$(pacman -Q sigamemaker)" = "sigamemaker $VA"
