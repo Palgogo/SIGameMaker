@@ -7,6 +7,7 @@ import {fileURLToPath} from 'node:url';
 import {Transform} from 'node:stream';
 import {pipeline} from 'node:stream/promises';
 import {WorkspaceStore,draftFields,workspaceError} from './workspace-store.mjs';
+import {OriginalArchiveStore,MAX_IMPORT_JSON} from './original-archive-store.mjs';
 
 const root=path.dirname(fileURLToPath(import.meta.url));
 const web=path.join(root,'web');
@@ -30,8 +31,8 @@ function json(res,status,body){res.writeHead(status,{'Content-Type':'application
 function validateOrigin(req){
  if(req.headers['x-quiz-workspace']!=='1'||['cross-site','same-site'].includes(req.headers['sec-fetch-site']))throw error(403,'Private same-origin workspace only');
 }
-async function readJson(req){
- let size=0,chunks=[];for await(const chunk of req){size+=chunk.length;if(size>MAX_STATE)throw error(413,'Draft too large');chunks.push(chunk);}
+async function readJson(req,limit=MAX_STATE){
+ let size=0,chunks=[];for await(const chunk of req){size+=chunk.length;if(size>limit)throw error(413,'Request JSON too large');chunks.push(chunk);}
  try{return JSON.parse(Buffer.concat(chunks).toString('utf8'));}catch{throw error(400,'Invalid JSON');}
 }
 async function verifyRefs(input){
@@ -57,7 +58,10 @@ async function verifyRefs(input){
 }
 // Storage preview is opt-in: the shipped single-project UI does not yet
 // speak the multi-project API. Never migrate as a side effect of a read.
-const workspace=await WorkspaceStore.open({data,atomic,verifyRefs});
+const originals=new OriginalArchiveStore(data);
+let archiveSerial=Promise.resolve();
+const archiveLock=fn=>{const task=archiveSerial.then(fn);archiveSerial=task.catch(()=>{});return task;};
+const workspace=await WorkspaceStore.open({data,atomic,verifyRefs,verifyOriginal:id=>originals.verifyAccepted(id)});
 const workspacePreview=process.env.WORKSPACE_PREVIEW==='1';
 function requireWorkspace(){
  if(!workspacePreview)throw workspaceError(404,'Workspace preview is disabled','workspace_disabled');
@@ -105,6 +109,35 @@ const server=http.createServer(async(req,res)=>{
      });
     }
     requireMigrated();
+    const originalMatch=pathname.match(/^\/api\/workspace\/originals\/([a-f0-9]{64})$/);
+    if(originalMatch){
+     const key=originalMatch[1];
+     if(req.method==='PUT')return await archiveLock(async()=>json(res,200,await originals.upload(key,req)));
+     if(req.method==='GET'||req.method==='HEAD'){
+      const archive=await originals.download(key);
+      res.writeHead(200,{'Content-Type':'application/octet-stream','Content-Length':archive.bytes,'Content-Disposition':'attachment; filename="original-'+key+'.siq"'});
+      if(req.method==='HEAD')return res.end();
+      return await pipeline(createReadStream(archive.file),res);
+     }
+    }
+    if(pathname==='/api/workspace/import-attempts'){
+     if(req.method==='GET')return json(res,200,{attempts:await originals.list()});
+     if(req.method==='POST'){
+      const input=await readJson(req,MAX_IMPORT_JSON);
+      return await archiveLock(async()=>json(res,201,await originals.begin(input)));
+     }
+    }
+    const attemptMatch=pathname.match(/^\/api\/workspace\/import-attempts\/([a-f0-9-]+)(\/report)?$/);
+    if(attemptMatch){
+     const [,id,action]=attemptMatch;
+     if(!action&&req.method==='GET')return json(res,200,await originals.get(id));
+     if(action==='/report'&&req.method==='POST'){
+      const input=await readJson(req,MAX_IMPORT_JSON);
+      return await archiveLock(async()=>json(res,201,await originals.finish(id,input)));
+     }
+    }
+    const revisionMatch=pathname.match(/^\/api\/workspace\/drafts\/([a-f0-9-]+)\/revisions\/([0-9]+)$/);
+    if(revisionMatch&&req.method==='GET')return await lock(async()=>json(res,200,await workspace.revision(revisionMatch[1],Number(revisionMatch[2]))));
     if(pathname==='/api/workspace/drafts'&&req.method==='POST'){
      const input=await readJson(req);
      return await lock(async()=>json(res,201,await workspace.create(draftFields(input,{create:true}))));

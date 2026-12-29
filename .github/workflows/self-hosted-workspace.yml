@@ -1,10 +1,10 @@
 name: Self-hosted workspace storage
 on:
   push:
-    branches: [editor/workspace-storage-preview]
+    branches: [editor/workspace-storage-preview, editor/original-archive-preview]
     paths: ['self-hosted/**', '.github/workflows/self-hosted-workspace.yml']
   pull_request:
-    branches: [main]
+    branches: [main, editor/workspace-storage-preview]
     paths: ['self-hosted/**', '.github/workflows/self-hosted-workspace.yml']
 permissions:
   contents: read
@@ -21,6 +21,7 @@ jobs:
         run: |
           node tests/storage-integration.mjs
           node tests/workspace-integration.mjs
+          node tests/original-archive-integration.mjs
       - name: Compose isolated preview
         working-directory: self-hosted
         run: |
@@ -35,8 +36,17 @@ jobs:
           docker compose -f compose.yaml -f /tmp/compose-workspace.yml up -d --build
           curl --retry 20 --retry-all-errors --retry-delay 1 -fsS -H 'X-Quiz-Workspace: 1' http://127.0.0.1:4173/api/workspace
           curl -fsS -H 'X-Quiz-Workspace: 1' -H 'Content-Type: application/json' -d '{"legacyRevision":0}' http://127.0.0.1:4173/api/workspace/migrate
+          printf 'opaque invalid SIQ fixture' > /tmp/neutral-original.siq
+          HASH="$(sha256sum /tmp/neutral-original.siq | cut -d' ' -f1)"
+          BASE=http://127.0.0.1:4173/api/workspace
+          curl -fsS -H 'X-Quiz-Workspace: 1' -X PUT --data-binary @/tmp/neutral-original.siq "$BASE/originals/$HASH"
+          ATTEMPT="$(curl -fsS -H 'X-Quiz-Workspace: 1' -H 'Content-Type: application/json' -d "{\"sha256\":\"$HASH\",\"filename\":\"neutral-original.siq\"}" "$BASE/import-attempts" | jq -r .id)"
+          curl -fsS -H 'X-Quiz-Workspace: 1' -H 'Content-Type: application/json' -d '{"status":"failed","report":{"code":"invalid_zip"}}' "$BASE/import-attempts/$ATTEMPT/report"
           docker compose -f compose.yaml -f /tmp/compose-workspace.yml restart
           curl --retry 20 --retry-all-errors --retry-delay 1 -fsS -H 'X-Quiz-Workspace: 1' http://127.0.0.1:4173/api/workspace
+          curl -fsS -H 'X-Quiz-Workspace: 1' "$BASE/originals/$HASH" -o /tmp/downloaded-original.siq
+          cmp /tmp/neutral-original.siq /tmp/downloaded-original.siq
+          test "$(curl -fsS -H 'X-Quiz-Workspace: 1' "$BASE/import-attempts/$ATTEMPT" | jq -r .status)" = failed
           test "$(curl -s -o /dev/null -w '%{http_code}' -H 'X-Quiz-Workspace: 1' -H 'Content-Type: application/json' -X PUT -d '{"revision":0,"current":null,"media":[],"merge":null}' http://127.0.0.1:4173/api/state)" = 409
       - name: Stop temporary Compose stack
         if: always()

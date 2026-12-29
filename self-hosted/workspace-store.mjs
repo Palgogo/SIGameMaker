@@ -150,7 +150,13 @@ export function draftFields(input, {create = false} = {}) {
     checkPack(input.current, mediaIndexIds(input.media));
     const merge = input.merge ?? null;
     checkMerge(merge);
-    return {name, current: input.current, media: input.media, merge};
+    const fields={name, current: input.current, media: input.media, merge};
+    if (own(input,'originalImportId')) {
+        if (input.originalImportId !== null && !validDraftId(input.originalImportId))
+            throw invalid('Invalid original import ID','invalid_original_import');
+        fields.originalImportId=input.originalImportId;
+    }
+    return fields;
 }
 
 async function syncDir(dir) {
@@ -181,15 +187,17 @@ export class WorkspaceStore {
     #docs;
     #atomic;
     #verifyRefs;
+    #verifyOriginal;
     #manifest = null;
     #poisoned = false;
 
-    constructor({data, atomic, verifyRefs}) {
+    constructor({data, atomic, verifyRefs, verifyOriginal=async()=>{}}) {
         this.#data = data;
         this.#manifestPath = path.join(data, 'workspace.json');
         this.#docs = path.join(data, 'workspace-drafts');
         this.#atomic = atomic;
         this.#verifyRefs = verifyRefs;
+        this.#verifyOriginal = verifyOriginal;
     }
 
     static async open(options) {
@@ -294,6 +302,7 @@ export class WorkspaceStore {
     async #validate(doc) {
         jsonBytes(doc, MAX_DOCUMENT, 'Draft too large');
         await this.#verifyRefs(doc);
+        if (doc.originalImportId) await this.#verifyOriginal(doc.originalImportId);
     }
 
     /** Called under the same server serialization lock as legacy PUT. */
@@ -341,6 +350,16 @@ export class WorkspaceStore {
         // Capture the immutable pointer; a concurrent commit may publish a
         // newer revision but cannot modify the file we are reading.
         return this.#read(this.#getEntry(id));
+    }
+
+    async revision(id, revision) {
+        this.#ready();
+        if (!validRevision(revision)) throw invalid('Invalid draft revision','invalid_revision');
+        const entry=this.#getEntry(id);
+        if (entry.revision===revision) return this.#read(entry);
+        const pointer=entry.history.find(item=>item.revision===revision);
+        if (!pointer) throw workspaceError(404,'Retained draft revision not found','revision_not_found');
+        return this.#readRevision(id,pointer);
     }
 
     history(id) {
@@ -417,6 +436,10 @@ export class WorkspaceStore {
         if (!record(input)) throw invalid('Invalid draft document');
         const current = await this.#committedRevision(id, input.revision);
         const fields = draftFields(input);
+        // Full-document saves by older clients cannot silently detach provenance.
+        if (!own(fields,'originalImportId') && own(current,'originalImportId')) fields.originalImportId=current.originalImportId;
+        if (current.originalImportId && fields.originalImportId===null)
+            throw invalid('Cannot detach an original import from an existing draft','invalid_original_import');
         const doc = {id, ...fields, revision: this.#nextRevision(current.revision)};
         await this.#validate(doc);
         await this.#commitDoc(doc);
