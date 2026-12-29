@@ -3,9 +3,9 @@
 One static project site for both independently versioned native packages:
 `sigamemaker` (editor) and `siq-pack` (Rust CLI). GitHub Releases retain complete release history and portable archives; this feed offers signed native packages for regular APT and pacman updates. Initial platform: x86_64 Debian 12/Ubuntu 24.04 and Arch/Omarchy. No ARM, macOS or Windows certification yet. GitHub Packages' supported registries do not include APT or pacman ([GitHub Packages](https://docs.github.com/en/packages/learn-github-packages/introduction-to-github-packages)); a signed static repository on the existing public Maker project's GitHub Pages works without a custom daemon/domain.
 
-**Activation status:** code and test feed are reviewed, but production Pages and signing key must be configured by the owner after stable releases are published. Do not configure clients until the owner confirms the live URL and complete production primary fingerprint. CI test keys or preview artifacts are never trusted for production.
+**Activation status:** production feed is live at `https://packages.palgogo.com/palgogo` as of 2026-12-29. Initial [production workflow run](https://github.com/Palgogo/SIGameMaker/actions/runs/52593682608) completed; the live feed-state signature, APT Release signature and index hash, Arch database and package signatures, and SHA-256 of all four native packages were independently checked over HTTPS. CI test keys or preview artifacts are never trusted for production.
 
-**Dedicated package host (pending activation):** the old project Pages URL inherits the existing engineering-blog custom domain. The intended independent host is `https://packages.palgogo.com`; maintainers must configure its DNS and Pages custom domain, wait for the HTTPS certificate and verify no redirects before promotion. Do not change the blog or weaken HTTPS. The examples below are not live installation instructions until the package host and production key are confirmed.
+**Dedicated package host:** `https://packages.palgogo.com` is the independent HTTPS host. Do not change the existing blog or weaken HTTPS. Confirm the full primary fingerprint before trusting this repository.
 
 ## One-time client bootstrap after activation
 
@@ -14,8 +14,13 @@ Obtain the **full signing primary fingerprint independently from the maintainer*
 Never trust a fingerprint simply because it is served alongside a key; an attacker
 controlling the site could replace both. Confirm the exact project URL.
 
-Production fingerprint: **not yet provisioned/confirmed**. Stop here until the
-maintainer provides the actual complete fingerprint. The following commands
+Production primary fingerprint (confirmed by the protected production workflow on 2026-12-29):
+
+```text
+FAE0D6E21DF14D8CE45320F166382279DC48AEA8
+```
+
+Compare this fingerprint with the maintainer's independently authenticated value before configuring clients. The following commands
 fail closed if the fingerprint is missing, different, or more than one key is
 served. Run the subsequent installation section in the same terminal.
 
