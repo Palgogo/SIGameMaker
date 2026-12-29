@@ -2,9 +2,9 @@
 """Protected, explicit promotion of published stable releases; no release creation."""
 import argparse, json, os, re, subprocess as sp, tempfile, urllib.error, urllib.request
 from pathlib import Path
-from urllib.parse import urlparse
 from feed import REPOS, FPR, SHA, COMMIT, SAFE, MAX_FILE, require, tag_value, validate, gpg_verify, load_json, assemble, sha, previous_selection
-SITE='https://palgogo.github.io/SIGameMaker/'
+HOST='packages.palgogo.com'
+SITE='https://'+HOST+'/'
 
 
 def api(path):return json.loads(sp.check_output(['gh','api',path]))
@@ -63,11 +63,16 @@ def fetch_release(name,tag,directory,check_latest=False):
     return record
 
 
+def verify_pages_config(info):
+    require(info.get('cname')==HOST and info.get('build_type')=='workflow' and info.get('https_enforced') is True and info.get('public') is True and info.get('html_url','').rstrip('/')==SITE.rstrip('/'),
+            'refusing promotion: dedicated public Pages custom domain/workflow/enforced HTTPS not configured')
+
+
 class FixedRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self,req,fp,code,msg,headers,newurl):
-        u=urlparse(newurl)
-        require(u.scheme=='https' and u.hostname=='palgogo.github.io' and u.path.startswith('/SIGameMaker/'),'refusing Pages redirect or custom domain')
-        return super().redirect_request(req,fp,code,msg,headers,newurl)
+        # The dedicated domain is canonical. Never follow an inherited blog,
+        # protocol downgrade, or even a same-host unexpected redirect.
+        require(False,'refusing unexpected redirect from the dedicated Pages domain')
 
 
 def fetch_site(relative,destination,limit=1024*1024):
@@ -85,6 +90,7 @@ def main():
     p=argparse.ArgumentParser(description=__doc__);p.add_argument('--maker-tag',required=True);p.add_argument('--cli-tag',required=True);p.add_argument('--output',type=Path,required=True);p.add_argument('--fingerprint',required=True);args=p.parse_args()
     require(os.environ.get('PACKAGE_FEED_SITE')==SITE+'palgogo','protected environment must explicitly confirm new project Pages site')
     require(FPR.fullmatch(args.fingerprint),'invalid signing fingerprint')
+    verify_pages_config(api('repos/Palgogo/SIGameMaker/pages'))
     with tempfile.TemporaryDirectory() as td:
         work=Path(td);previous=work/'feed-state.json';sig=previous.with_suffix('.json.sig')
         has_state=fetch_site('palgogo/feed-state.json',previous);has_sig=fetch_site('palgogo/feed-state.json.sig',sig)
@@ -113,6 +119,7 @@ def main():
         check=work/'state-recheck.json'
         still=fetch_site('palgogo/feed-state.json',check)
         require(still==has_state and (not still or sha(check)==sha(previous)),'feed state changed while preparing; promote again')
+        verify_pages_config(api('repos/Palgogo/SIGameMaker/pages'))
         newest('sigamemaker',args.maker_tag);newest('siq-pack',args.cli_tag)
 
 if __name__=='__main__':main()

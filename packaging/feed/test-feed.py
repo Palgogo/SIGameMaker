@@ -1,5 +1,6 @@
 import datetime, importlib.util, unittest
 import feed
+import promote
 
 class Validation(unittest.TestCase):
     def test_tag(self):
@@ -17,4 +18,12 @@ class Validation(unittest.TestCase):
     def test_bad_calver(self):
         for version,seq in [('2026.12.29+gabcdef0',0),('2026.12.29+gabcdef0',True),('2026.13.29+gabcdef0',1),('2026.12.29+gabcdef012',1)]:
             with self.subTest(version=version,seq=seq),self.assertRaises(ValueError):feed.version_value(version,seq)
+    def test_dedicated_pages_route(self):
+        correct={'cname':'packages.palgogo.com','build_type':'workflow','https_enforced':True,'public':True,'html_url':'https://packages.palgogo.com/'}
+        promote.verify_pages_config(correct)
+        for change in ({'cname':'blog.palgogo.com'},{'build_type':'legacy'},{'https_enforced':False},{'public':False},{'html_url':'http://packages.palgogo.com/'},{'html_url':'https://blog.palgogo.com/SIGameMaker/'},{'html_url':'https://packages.palgogo.com/SIGameMaker/'}, {'html_url':'https://packages.palgogo.com.evil.example/'}, {'cname':None}):
+            with self.subTest(change=change),self.assertRaises(feed.FeedError):promote.verify_pages_config({**correct,**change})
+        for url in ('http://blog.palgogo.com/SIGameMaker/', 'http://packages.palgogo.com/', 'https://packages.palgogo.com/palgogo/', 'https://packages.palgogo.com.evil.example/'):
+            with self.subTest(url=url),self.assertRaises(feed.FeedError):promote.FixedRedirect().redirect_request(None,None,301,'Moved',{},url)
+        self.assertEqual(promote.SITE,'https://packages.palgogo.com/')
 if __name__=='__main__':unittest.main()
