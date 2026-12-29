@@ -1,10 +1,10 @@
 name: Workspace board preview UI
 on:
   push:
-    branches: [editor/board-workspace-preview, compat/live-board-integration]
+    branches: [editor/board-workspace-preview, compat/live-board-integration, compat/fast-pack-switch]
     paths: ['self-hosted/**', '.github/workflows/workspace-board-ui.yml']
   pull_request:
-    branches: [main, compat/workspace-browser-client]
+    branches: [main, compat/workspace-browser-client, compat/live-board-integration]
     paths: ['self-hosted/**', '.github/workflows/workspace-board-ui.yml']
 permissions:
   contents: read
@@ -32,6 +32,10 @@ jobs:
         run: |
           if test -f self-hosted/tests/workspace-live-integration.mjs; then export LIVE_BACKEND=1; fi
           python self-hosted/tests/workspace-board.e2e.py
+      - name: Bounded cache and actual browser tab performance
+        run: |
+          node self-hosted/tests/workspace-tab-cache.mjs
+          python self-hosted/tests/workspace-tab-performance.py
       - name: Legacy editor default-mode browser regressions
         working-directory: self-hosted
         run: |

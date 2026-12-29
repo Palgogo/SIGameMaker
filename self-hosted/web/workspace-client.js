@@ -131,7 +131,15 @@ export function createWorkspaceClient({fetchImpl=globalThis.fetch,baseUrl='',blo
   if(media.size!==total)throw malformed('Duplicate media ID');
   return {...doc,media,merge:await decode(doc.merge)};
  }
- async function load(draftId,options={}){return decodeDoc(await data(draftPath(draftId)),options);}
+ async function load(draftId,{reuseMedia,...options}={}){
+  // Optional caller-owned, previously decoded media. Only reuse objects with a
+  // verified digest from this client, never arbitrary IDs or unchecked bytes.
+  const known=new Map();
+  if(reuseMedia instanceof Map)for(const file of new Set(reuseMedia.values())){
+   const hashed=memo.get(file);if(hashed)known.set((await hashed)+':'+file.type,file);
+  }
+  return decodeDoc(await data(draftPath(draftId)),{...options,known});
+ }
  async function loadRevision(draftId,number,options={}){return decodeDoc(await data(draftPath(draftId)+'/revisions/'+revision(number)),options);}
  async function create(snapshot,{progress}={}){const {body,known}=await encodeDoc(copy(snapshot));return decodeDoc(await data(ROOT+'/drafts',{method:'POST',json:body}),{known,progress});}
  async function save(snapshot,{progress}={}){

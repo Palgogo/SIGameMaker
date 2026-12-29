@@ -55,6 +55,22 @@ try{
  const old=await peer.load(alternate.id);
  assert.deepEqual(new Uint8Array(await old.media.get('one').arrayBuffer()),bytes);
  assert.equal(old.media.get('one'),old.media.get('two'),'download deduplicated across IDs');
+ // Reuse is opt-in and based on previously verified digest+MIME, not media ID.
+ const transport=tracked(),first=await transport.client.load(alternate.id);
+ transport.requests.length=0;
+ const reused=await transport.client.load(alternate.id,{reuseMedia:first.media});
+ assert.equal(reused.media.get('one'),first.media.get('one'));
+ assert.deepEqual(transport.requests,[['GET','/api/workspace/drafts/'+alternate.id]]);
+ transport.requests.length=0;
+ const untrusted=new Map([['one',new Blob([bytes],{type:'image/png'})]]);
+ await transport.client.load(alternate.id,{reuseMedia:untrusted});
+ assert.ok(transport.requests.some(([m,p])=>m==='GET'&&p==='/api/blob/'+hash),'unverified identity must fetch bytes');
+ const changed=await client.create({name:'Changed media',current:pack('changed','Changed media','Changed',['one']),media:new Map([['one',new Blob([new Uint8Array([9,8,7])],{type:'image/png'})]]),merge:null});
+ transport.requests.length=0;
+ const changedLoaded=await transport.client.load(changed.id,{reuseMedia:first.media});
+ assert.deepEqual(new Uint8Array(await changedLoaded.media.get('one').arrayBuffer()),new Uint8Array([9,8,7]));
+ assert.ok(transport.requests.some(([m,p])=>m==='GET'&&p==='/api/blob/'+sha(new Uint8Array([9,8,7]))),'same ID/new hash must fetch verified bytes');
+
  question(alternate).answer='Winner';const saved=await client.save(alternate);
  assert.equal(saved.revision,2);assert.equal(alternate.revision,1);assert.equal(puts(),1);
  question(old).answer='Local loser kept';

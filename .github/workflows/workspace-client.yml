@@ -1,10 +1,10 @@
 name: Workspace browser client
 on:
   push:
-    branches: [compat/workspace-browser-client, compat/live-board-integration]
+    branches: [compat/workspace-browser-client, compat/live-board-integration, compat/fast-pack-switch]
     paths: ['self-hosted/**', '.github/workflows/workspace-client.yml']
   pull_request:
-    branches: [main, compat/integration-preview]
+    branches: [main, compat/integration-preview, compat/live-board-integration]
     paths: ['self-hosted/web/workspace-client.js', 'self-hosted/tests/workspace-client-*', '.github/workflows/workspace-client.yml']
   workflow_dispatch:
 permissions:

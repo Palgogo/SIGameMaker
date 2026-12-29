@@ -18,6 +18,7 @@ import {createImportReview} from './import-review.js';
 import {createImportMotion} from './import-motion.js';
 import * as storage from './storage.js';
 import {createWorkspaceClient,isWorkspaceConflict} from './workspace-client.js';
+import {createWorkspaceTabCache} from './workspace-tab-cache.js';
 import {installStepDrag,reorderSteps} from './step-drag.js';
 import {installRoundDrag,reorderRounds} from './round-drag.js';
 import {welcomeHTML,installWelcomeDrop} from './welcome.js';
@@ -26,6 +27,7 @@ import {captureSetupHome} from './setup-entry-motion.js';
 import {planLegacyEntry,offerLegacyMove,tryAutomaticRecovery} from './legacy-move.js';
 document.querySelector('#app').innerHTML='<main class="loading" role="status"><div class="loading-copy"><h1>Открываем редактор…</h1><p>Если редактор уже открыт в другой вкладке, закройте её. Эта вкладка продолжит работу автоматически.</p></div></main>';
 const workspaceClient=createWorkspaceClient();
+const workspaceTabCache=createWorkspaceTabCache();
 let workspaceMode='legacy',workspaceCatalog=[],workspaceProbe;
 try{workspaceProbe=await workspaceClient.probe();workspaceMode=workspaceProbe.mode;workspaceCatalog=workspaceProbe.drafts||[];document.documentElement.classList.toggle('workspace-enabled',workspaceMode!=='legacy');document.body.classList.toggle('workspace-enabled',workspaceMode!=='legacy');if(workspaceMode!=='workspace')await storage.acquireWorkspace();}catch(error){document.querySelector('#app').querySelector('p').textContent=error.message;await new Promise(()=>{});}
 const previewStageMotion=createPreviewStageMotion(),revealMotion=createRevealMotion(),panelMotion=createPanelMotion(),answerListMotion=createAnswerListMotion(),importMotion=createImportMotion();
@@ -40,7 +42,7 @@ let screen='home',hasDraft=false,mediaLoaded=false,opening=false;
 const pendingMedia=new Set();
 let pack,media=new Map(),urls=new Map(),roundId,themeId,questionId,previewIndex=0,history=[],future=[],saveQueue=Promise.resolve(),saveRevision=0,savedRevision=0,storageOK=true,focused=false,uploadTarget;
 let workspaceDoc=null,workspaceFailure=null,workspaceBusy=false,workspaceUnsavedMerge,watchStop=()=>{},watchRetry=null,focusQueue=Promise.resolve(),focusPending=0,remoteFocus=null,lastFocus='';
-let audienceMode='question',audienceIndex=0;
+let audienceMode='question',audienceIndex=0,pendingWorkspaceOpen=null;
 const workspaceKey='siq-studio-preview-ui-v1';
 function readWorkspaceUI(){
  for(const store of [sessionStorage,localStorage])try{
@@ -71,12 +73,34 @@ function restoreWorkspaceSelection(id){
  const selected=workspaceUI.selections[id]||{},r=pack.rounds.find(x=>x.id===selected.roundId)||pack.rounds[0],t=r?.themes.find(x=>x.id===selected.themeId)||r?.themes[0],q=t?.questions.find(x=>x.id===selected.questionId)||t?.questions[0];
  select(r,t,q);
 }
-function upsertWorkspaceCatalog(doc){const item={id:doc.id,name:doc.name,revision:doc.revision};const i=workspaceCatalog.findIndex(x=>x.id===doc.id);if(i<0)workspaceCatalog=[...workspaceCatalog,item];else workspaceCatalog=workspaceCatalog.map((x,j)=>j===i?item:x);}
-function applyWorkspaceDoc(doc,{keepHistory=false,selection=null}={}){
+function upsertWorkspaceCatalog(doc){const item={id:doc.id,name:doc.name,revision:doc.revision};const i=workspaceCatalog.findIndex(x=>x.id===doc.id);if(i<0)workspaceCatalog=[...workspaceCatalog,item];else if(workspaceCatalog[i].revision<=doc.revision)workspaceCatalog=workspaceCatalog.map((x,j)=>j===i?item:x);}
+function cleanWorkspace(){return !workspaceFailure&&storageOK&&savedRevision===saveRevision&&!pendingMedia.size;}
+function cacheCurrentWorkspace(nextId){
+ if(!workspaceDoc||workspaceDoc.id===nextId||!cleanWorkspace())return;
+ workspaceTabCache.remember({doc:workspaceDoc,pack,media,history,future});
+}
+async function getWorkspaceDraft(id){
+ const cached=workspaceTabCache.find(id),entry=workspaceCatalog.find(d=>d.id===id);
+ if(cached&&entry&&cached.doc.revision===entry.revision)return {doc:cached.doc,cached};
+ // Existing verified immutable Blobs can be reused by content hash, never ID.
+ // Cold explicit load still validates every downloaded byte. A changed media
+ // reference must be fetched and verified before touching the current editor.
+ const previous=workspaceDoc?.id===id?workspaceDoc:cached?.doc;
+ let doc=await workspaceClient.load(id,{reuseMedia:previous?.media});
+ const latest=workspaceCatalog.find(d=>d.id===id);
+ if(latest&&doc.revision<latest.revision)doc=await workspaceClient.load(id,{reuseMedia:doc.media});
+ if((workspaceCatalog.find(d=>d.id===id)?.revision||0)>doc.revision)throw Error('Пак изменяется агентом. Повторите открытие.');
+ return {doc};
+}
+function applyWorkspaceDoc(doc,{keepHistory=false,selection=null,cached=null}={}){
+ // Remove activated entry before inserting departing state so that activating
+ // a cached draft cannot evict itself and exceed the inactive memory budget.
+ workspaceTabCache.remove(doc.id);cacheCurrentWorkspace(doc.id);
  for(const ref of urls.values())URL.revokeObjectURL(ref);urls=new Map();
- workspaceDoc=doc;pack=structuredClone(doc.current||initial(false));media=new Map(doc.media);questions(pack).forEach(restoreQuestionDraft);
+ workspaceDoc=doc;
+ if(cached){pack=cached.pack;media=cached.media;history=cached.history;future=cached.future;}
+ else{pack=structuredClone(doc.current||initial(false));media=new Map(doc.media);questions(pack).forEach(restoreQuestionDraft);if(!keepHistory){history=[];future=[];}}
  mediaLoaded=true;hasDraft=true;storageOK=true;workspaceFailure=null;workspaceUnsavedMerge=undefined;focused=false;
- if(!keepHistory){history=[];future=[];}
  savedRevision=saveRevision;workspaceUI.active=doc.id;workspaceUI.closed=workspaceUI.closed.filter(id=>id!==doc.id);upsertWorkspaceCatalog(doc);
  if(selection){const previous=workspaceUI.selections[doc.id]||{};workspaceUI.selections[doc.id]={roundId:selection.roundId,themeId:selection.themeId,questionId:selection.questionId,rounds:{...previous.rounds,...(selection.roundId?{[selection.roundId]:{themeId:selection.themeId,questionId:selection.questionId}}:{})}};}
  restoreWorkspaceSelection(doc.id);writeWorkspaceUI();screen='editor';render();
@@ -104,12 +128,20 @@ async function persistWorkspace(){
  try{await saveQueue;savedRevision=seq;storageOK=true;if(seq===saveRevision){workspaceStatus('Сохранено на NUC');rememberWorkspaceFocus();}}
  catch(error){workspaceFailure=error;storageOK=false;if(seq===saveRevision){workspaceStatus('Не сохранено');toast(isWorkspaceConflict(error)?'Черновик изменён агентом или другим редактором. Ваши правки можно сохранить отдельной копией.':error.message||'Не удалось сохранить черновик.');}}
 }
+function drainWorkspaceOpen(){
+ if(!workspaceBusy&&!importingPack&&pendingWorkspaceOpen){
+  const next=pendingWorkspaceOpen;pendingWorkspaceOpen=null;
+  void openWorkspaceDraft(next);
+ }
+}
 async function openWorkspaceDraft(id){
- if(!inWorkspace()||workspaceBusy||importingPack)return;
+ if(!inWorkspace()||importingPack)return;
+ // A background catalog/focus refresh must not swallow a visible tab click.
+ if(workspaceBusy){pendingWorkspaceOpen=id;return;}
  if(workspaceDoc?.id===id&&screen==='editor'){await closeDialog(true);render();return;}
- workspaceBusy=true;$('#app').inert=true;try{if(!await flushWorkspace())return;await closeDialog(true);const doc=await workspaceClient.load(id);applyWorkspaceDoc(doc);}
+ workspaceBusy=true;$('#app').inert=true;try{if(!await flushWorkspace())return;await closeDialog(true);const {doc,cached}=await getWorkspaceDraft(id);applyWorkspaceDoc(doc,{cached});}
  catch(error){toast(error.message||'Не удалось открыть пак');}
- finally{workspaceBusy=false;$('#app').inert=false;}
+ finally{workspaceBusy=false;$('#app').inert=false;drainWorkspaceOpen();}
 }
 async function closeWorkspaceTab(id){
  if(workspaceBusy||importingPack)return;
@@ -118,13 +150,13 @@ async function closeWorkspaceTab(id){
  if(workspaceDoc?.id!==id){updateWorkspaceTabs();return;}
  const next=workspaceCatalog.find(d=>!closed.has(d.id));
  if(next){await openWorkspaceDraft(next.id);return;}
- workspaceDoc=null;workspaceUI.active=null;writeWorkspaceUI();screen='home';rememberWorkspaceFocus();render();
+ cacheCurrentWorkspace(null);workspaceDoc=null;pack=initial(false);media=new Map();history=[];future=[];for(const ref of urls.values())URL.revokeObjectURL(ref);urls=new Map();workspaceUI.active=null;writeWorkspaceUI();screen='home';rememberWorkspaceFocus();render();
 }
 async function createWorkspaceDraft(next,files=new Map(),originalImportId){
  if(workspaceBusy)throw Error('Рабочее пространство обновляется, повторите действие.');workspaceBusy=true;$('#app').inert=true;
  try{if(!await flushWorkspace())throw Error('Сначала сохраните изменения текущего пака.');
  const doc=await workspaceClient.create({name:String(next.name||'Новый пак').trim().slice(0,256)||'Новый пак',current:next,media:files,merge:null,...(originalImportId?{originalImportId}:{})});
- applyWorkspaceDoc(doc);return doc;}finally{workspaceBusy=false;$('#app').inert=false;}
+ applyWorkspaceDoc(doc);return doc;}finally{workspaceBusy=false;$('#app').inert=false;drainWorkspaceOpen();}
 }
 async function rescueWorkspace(){
  if(!workspaceFailure||workspaceBusy||!workspaceDoc)return;
@@ -134,14 +166,14 @@ async function rescueWorkspace(){
   const title=(pack.name||'Пак').slice(0,230)+' · локальная копия';copy.current.name=title;copy.name=title;
   const doc=await workspaceClient.recoverConflict(copy,{name:title});workspaceUI.selections[doc.id]=structuredClone(workspaceUI.selections[workspaceDoc.id]||{});applyWorkspaceDoc(doc);toast('Локальные правки сохранены отдельным паком. Исходный пак не изменён.');
  }catch(error){toast('Не удалось сохранить копию: '+error.message+'; экспортируйте .siq.');}
- finally{workspaceBusy=false;$('#app').inert=false;}
+ finally{workspaceBusy=false;$('#app').inert=false;drainWorkspaceOpen();}
 }
 function canFollowWorkspaceFocus(){return inWorkspace()&&!workspaceBusy&&!focusPending&&!workspaceFailure&&storageOK&&savedRevision===saveRevision&&!pendingMedia.size&&!importingPack&&!opening&&['editor','home'].includes(screen)&&!$('#dialog')?.open&&!stepWindow.open&&!document.activeElement?.matches('input,textarea,select,[contenteditable=true]');}
 async function followOwnWorkspaceFocus(){
  if(!remoteFocus||!canFollowWorkspaceFocus())return false;
  const observed=lastFocus,seq=saveRevision,session=workspaceClient.session;
  workspaceBusy=true;
- const unchanged=()=>lastFocus===observed&&seq===saveRevision&&savedRevision===seq&&!workspaceFailure&&!focusPending&&!pendingMedia.size&&!importingPack&&!opening&&['editor','home'].includes(screen)&&!$('#dialog')?.open&&!stepWindow.open&&!document.activeElement?.matches('input,textarea,select,[contenteditable=true]');
+ const unchanged=()=>!pendingWorkspaceOpen&&lastFocus===observed&&seq===saveRevision&&savedRevision===seq&&!workspaceFailure&&!focusPending&&!pendingMedia.size&&!importingPack&&!opening&&['editor','home'].includes(screen)&&!$('#dialog')?.open&&!stepWindow.open&&!document.activeElement?.matches('input,textarea,select,[contenteditable=true]');
  try{
   // Re-read this browser's session to avoid applying delayed catalog echoes or
   // a focus from another browser. A local click increments the focus queue.
@@ -153,13 +185,13 @@ async function followOwnWorkspaceFocus(){
   const latest=workspaceCatalog.find(d=>d.id===confirmed.draftId);
   if(!latest){remoteFocus=null;return false;}
   const loadNeeded=workspaceDoc?.id!==confirmed.draftId||workspaceDoc.revision<latest.revision;
-  const doc=loadNeeded?await workspaceClient.load(confirmed.draftId):workspaceDoc;
+  const {doc,cached}=loadNeeded?await getWorkspaceDraft(confirmed.draftId):{doc:workspaceDoc};
   const check=await workspaceClient.getContext({own:true});
-  if(!unchanged()||!check||check.session!==session||focusKey(check)!==key)return false;
+  if(!unchanged()||!check||check.session!==session||focusKey(check)!==key||(workspaceCatalog.find(d=>d.id===doc.id)?.revision||0)>doc.revision)return false;
   // Render the confirmed selection in one pass; don't PUT it back as a local
   // click unless we normalized a draft-only focus to its first visible cell.
   remoteFocus=null;lastFocus=key;
-  if(loadNeeded)applyWorkspaceDoc(doc,{selection:confirmed});
+  if(loadNeeded)applyWorkspaceDoc(doc,{selection:confirmed,cached});
   else{
    const previous=workspaceUI.selections[doc.id]||{};
    workspaceUI.selections[doc.id]={roundId:confirmed.roundId,themeId:confirmed.themeId,questionId:confirmed.questionId,rounds:{...previous.rounds,...(confirmed.roundId?{[confirmed.roundId]:{themeId:confirmed.themeId,questionId:confirmed.questionId}}:{})}};
@@ -167,21 +199,21 @@ async function followOwnWorkspaceFocus(){
   }
   toast('Агент выбрал пак или вопрос');return true;
  }catch(error){toast(error.message||'Не удалось открыть выбранный агентом пак');return false;}
- finally{workspaceBusy=false;}
+ finally{workspaceBusy=false;drainWorkspaceOpen();}
 }
 async function onWorkspaceCatalog(summary){
  if(!inWorkspace())return;const context=summary.context;if(context?.session===workspaceClient.session&&context.draftId&&focusKey(context)!==lastFocus)remoteFocus=context;
- const next=[...(summary.drafts||[])];if(workspaceDoc){const i=next.findIndex(d=>d.id===workspaceDoc.id);const local={id:workspaceDoc.id,name:workspaceDoc.name,revision:workspaceDoc.revision};if(i<0)next.push(local);else if(next[i].revision<local.revision)next[i]=local;}const changedCatalog=JSON.stringify(next)!==JSON.stringify(workspaceCatalog);workspaceCatalog=next;if(changedCatalog){updateWorkspaceTabs();if(screen==='home'&&!importingPack&&!$('#dialog')?.open)render();}
+ const oldEntries=new Map(workspaceCatalog.map(d=>[d.id,d]));const next=(summary.drafts||[]).map(d=>oldEntries.get(d.id)?.revision>d.revision?oldEntries.get(d.id):d);if(workspaceDoc){const i=next.findIndex(d=>d.id===workspaceDoc.id);const local={id:workspaceDoc.id,name:workspaceDoc.name,revision:workspaceDoc.revision};if(i<0)next.push(local);else if(next[i].revision<local.revision)next[i]=local;}const changedCatalog=JSON.stringify(next)!==JSON.stringify(workspaceCatalog);workspaceCatalog=next;if(changedCatalog){updateWorkspaceTabs();if(screen==='home'&&!importingPack&&!$('#dialog')?.open)render();}
  if(await followOwnWorkspaceFocus())return;
  const entry=workspaceCatalog.find(d=>d.id===workspaceDoc?.id);
  if(!entry||entry.revision<=workspaceDoc.revision||workspaceBusy||workspaceFailure||savedRevision!==saveRevision||importingPack||opening||screen!=='editor'||$('#dialog')?.open||stepWindow.open||document.activeElement?.matches('input,textarea,select,[contenteditable=true]'))return;
  workspaceBusy=true;const id=workspaceDoc.id,seq=saveRevision;
  try{
-  const doc=await workspaceClient.load(id);
-  if(workspaceDoc?.id===id&&!workspaceFailure&&seq===saveRevision&&savedRevision===seq&&!importingPack&&!opening&&screen==='editor'&&!$('#dialog')?.open&&!stepWindow.open&&!document.activeElement?.matches('input,textarea,select,[contenteditable=true]')){
+  const {doc}=await getWorkspaceDraft(id);
+  if(!pendingWorkspaceOpen&&workspaceDoc?.id===id&&!workspaceFailure&&seq===saveRevision&&savedRevision===seq&&!importingPack&&!opening&&screen==='editor'&&!$('#dialog')?.open&&!stepWindow.open&&!document.activeElement?.matches('input,textarea,select,[contenteditable=true]')){
    applyWorkspaceDoc(doc);toast('Пак обновлён из рабочего пространства');
   }
- }catch(error){toast(error.message||'Не удалось обновить пак');}finally{workspaceBusy=false;}
+ }catch(error){toast(error.message||'Не удалось обновить пак');}finally{workspaceBusy=false;drainWorkspaceOpen();}
 }
 function startWorkspaceWatch(){watchStop();clearInterval(watchRetry);watchStop=workspaceClient.watch({onCatalog:onWorkspaceCatalog,onError:()=>{},intervalMs:1200});watchRetry=setInterval(()=>{if(remoteFocus||workspaceDoc&&workspaceCatalog.some(d=>d.id===workspaceDoc.id&&d.revision>workspaceDoc.revision))onWorkspaceCatalog({drafts:workspaceCatalog});},1200);}
 function workspaceTabsHTML(){
@@ -214,7 +246,7 @@ async function migrateWorkspace(){
  await saveQueue.catch(()=>{});if(!storageOK||savedRevision!==saveRevision)return toast('Сначала сохраните текущий черновик.');
  workspaceBusy=true;
  try{const p=await workspaceClient.probe();if(p.mode!=='migration')return toast('Рабочее пространство уже изменилось. Обновите страницу.');if(!confirm('Перенести текущий черновик (ревизия '+p.legacy_revision+') в отдельное рабочее пространство? Старое хранилище останется резервной копией только для чтения. Продолжайте только на тестовом экземпляре.'))return;await workspaceClient.migrate(p.legacy_revision);location.reload();}
- catch(error){toast(error.message||'Не удалось перенести черновик');}finally{workspaceBusy=false;}
+ catch(error){toast(error.message||'Не удалось перенести черновик');}finally{workspaceBusy=false;drainWorkspaceOpen();}
 }
 
 const activeRound=()=>pack.rounds.find(r=>r.id===roundId)||pack.rounds[0];
