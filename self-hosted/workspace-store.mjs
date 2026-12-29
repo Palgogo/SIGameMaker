@@ -14,6 +14,8 @@ const MAX_MANIFEST = 16 * 1024 * 1024;
 const MAX_DRAFTS = 1000;
 const MAX_HISTORY = 50;
 const MAX_NAME = 256;
+const MAX_CONTEXTS = 32;
+const MAX_OPERATIONS = 128;
 const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
 const SHA = /^[a-f0-9]{64}$/;
 const CONTROL = /[\u0000-\u001f\u007f-\u009f]/;
@@ -159,6 +161,43 @@ export function draftFields(input, {create = false} = {}) {
     return fields;
 }
 
+function contextShape(input) {
+    if (!record(input) || !editorToken(input.session) || Object.keys(input).length!==5 || !['draftId', 'roundId', 'themeId', 'questionId'].every(key => own(input, key))) {
+        throw invalid('Invalid workspace context', 'invalid_context');
+    }
+    for (const key of ['roundId', 'themeId', 'questionId']) {
+        if (input[key] !== null && !editorToken(input[key])) throw invalid('Invalid context ID', 'invalid_context');
+    }
+    if (input.draftId !== null && !validDraftId(input.draftId)) throw invalid('Invalid context draft ID', 'invalid_context');
+    if ((input.draftId === null && input.roundId !== null)
+        || (input.roundId === null && input.themeId !== null)
+        || (input.themeId === null && input.questionId !== null)) {
+        throw invalid('Context must identify a valid draft, round, theme and question hierarchy', 'invalid_context');
+    }
+    return {
+        session: input.session, draftId: input.draftId, roundId: input.roundId,
+        themeId: input.themeId, questionId: input.questionId,
+    };
+}
+
+function uniqueById(items, id) {
+    if (!Array.isArray(items)) return null;
+    const matches = items.filter(item => record(item) && item.id === id);
+    return matches.length === 1 ? matches[0] : null;
+}
+
+function contextExists(context, draft) {
+    if (!context || !draft || context.draftId !== draft.id) return false;
+    if (context.roundId === null) return true;
+    const round = uniqueById(draft.current?.rounds, context.roundId);
+    if (!round) return false;
+    if (context.themeId === null) return true;
+    const theme = uniqueById(round.themes, context.themeId);
+    if (!theme) return false;
+    if (context.questionId === null) return true;
+    return uniqueById(theme.questions, context.questionId) !== null;
+}
+
 async function syncDir(dir) {
     const handle = await fs.open(dir, 'r');
     try { await handle.sync(); } finally { await handle.close(); }
@@ -230,7 +269,8 @@ export class WorkspaceStore {
             throw error;
         }
         if (!record(manifest) || manifest.schema_version !== SCHEMA_VERSION || !Array.isArray(manifest.drafts)
-            || manifest.drafts.length > MAX_DRAFTS || manifest.context !== null) {
+            || manifest.drafts.length > MAX_DRAFTS || !own(manifest,'context') ||
+            (own(manifest,'contexts') && (!Array.isArray(manifest.contexts)||manifest.contexts.length>MAX_CONTEXTS))) {
             throw new Error('Unsupported or invalid workspace manifest; preserve data and restore a verified backup');
         }
         const ids = new Set();
@@ -242,6 +282,17 @@ export class WorkspaceStore {
             if (!stat.isFile() || stat.size > MAX_DOCUMENT) throw new Error('Invalid committed workspace revision');
         }
         this.#manifest = manifest;
+        const contexts=manifest.contexts??(manifest.context?[manifest.context]:[]);
+        const sessions=new Set(),usable=[];
+        for(const raw of contexts){
+            const ctx=contextShape(raw);
+            if(ctx.draftId===null||sessions.has(ctx.session)) throw Error('Invalid stored workspace focus');
+            sessions.add(ctx.session);
+            const entry=this.#entry(ctx.draftId);
+            if(entry&&contextExists(ctx,await this.#read(entry)))usable.push(ctx);
+        }
+        // Filter stale persisted selections in memory only; never write on read.
+        this.#manifest={...manifest,contexts:usable,context:usable.at(-1)??null};
     }
 
     #documentPath(entry) {
@@ -341,9 +392,34 @@ export class WorkspaceStore {
         return {
             schema_version: SCHEMA_VERSION,
             drafts: this.#manifest.drafts.map(({id, name, revision}) => ({id, name, revision})),
-            context: null,
+            context: this.context(),
         };
     }
+
+    context(session=null) {
+        this.#ready();
+        if(session!==null&&!editorToken(session))throw invalid('Invalid context session','invalid_context');
+        const contexts=this.#manifest.contexts??[];
+        const value=session===null?(contexts.at(-1)??null):(contexts.find(ctx=>ctx.session===session)??null);
+        return value?structuredClone(value):null;
+    }
+
+    async setContext(input) {
+        this.#ready();
+        const ctx=contextShape(input),old=this.#manifest.contexts??[];
+        let contexts=old.filter(item=>item.session!==ctx.session);
+        if(ctx.draftId!==null){
+            const entry=this.#entry(ctx.draftId);
+            if(!entry||!contextExists(ctx,await this.#read(entry)))
+                throw invalid('Context refers to a missing or ambiguous draft, round, theme or question','invalid_context');
+            contexts.push(ctx);
+            contexts=contexts.slice(-MAX_CONTEXTS);
+        }
+        if(JSON.stringify(contexts)!==JSON.stringify(old))await this.#publish({...this.#manifest,contexts,context:contexts.at(-1)??null});
+        return ctx.draftId===null?null:ctx;
+    }
+
+    async requireRevision(id,revision){return this.#committedRevision(id,revision);}
 
     async get(id) {
         this.#ready();
@@ -421,7 +497,8 @@ export class WorkspaceStore {
             evicted = history.slice(MAX_HISTORY);
             drafts[index] = entry;
         } else drafts.push(entry);
-        await this.#publish({...this.#manifest, drafts});
+        const contexts=(this.#manifest.contexts??[]).filter(ctx=>ctx.draftId!==doc.id||contextExists(ctx,doc));
+        await this.#publish({...this.#manifest,drafts,contexts,context:contexts.at(-1)??null});
         // Only previously committed, now unreferenced history files are
         // eligible for pruning. The manifest is durable first; an interrupted
         // cleanup merely leaves extra files, not a missing committed pointer.
@@ -449,4 +526,57 @@ export class WorkspaceStore {
         return doc;
     }
 
+    /**
+     * Target and explicitly referenced source revisions are read under the
+     * server's shared transaction lock. The helper is pure; only this method
+     * can publish a new target pointer. No file is written on dry run.
+     */
+    async apply(id, input, applyWorkspaceOperations) {
+        if (!record(input) || !Array.isArray(input.operations) || !input.operations.length
+            || input.operations.length > MAX_OPERATIONS || (own(input, 'dryRun') && typeof input.dryRun !== 'boolean')) {
+            throw invalid('Invalid operation batch', 'invalid_operations');
+        }
+        const target = await this.#committedRevision(id, input.revision);
+        const snapshots = new Map([[target.id, target]]);
+        for (let index = 0; index < input.operations.length; index++) {
+            const operation = input.operations[index];
+            if (!record(operation)) throw workspaceError(400, 'Invalid workspace operation', 'invalid_operations', {operationIndex: index});
+            if (!own(operation, 'sourceDraftId')) continue;
+            const sourceId = operation.sourceDraftId;
+            if (!validDraftId(sourceId)) {
+                throw workspaceError(400, 'Invalid source draft ID', 'invalid_source_draft_id', {operationIndex: index});
+            }
+            if (!snapshots.has(sourceId)) {
+                const entry = this.#entry(sourceId);
+                snapshots.set(sourceId, entry ? await this.#read(entry) : null);
+            }
+            const source = snapshots.get(sourceId);
+            if (!source) throw workspaceError(404, 'Source draft not found', 'source_draft_not_found', {operationIndex: index});
+            if (!validRevision(operation.sourceRevision)) {
+                throw workspaceError(400, 'Source revision is required', 'invalid_source_revision', {operationIndex: index});
+            }
+            if (source.revision !== operation.sourceRevision) {
+                throw workspaceError(409, 'Source draft changed. Reload before copying.', 'source_revision_conflict',
+                    {operationIndex: index, revision: source.revision});
+            }
+        }
+        const result = applyWorkspaceOperations({
+            target: structuredClone(target),
+            operations: input.operations,
+            getDraft: key => snapshots.get(key) ? structuredClone(snapshots.get(key)) : null,
+        });
+        if (!record(result)) throw new Error('Workspace operation helper returned an invalid result');
+        // Keep the workspace display label independent unless the caller
+        // explicitly requested a package rename through the operations API.
+        const renamesPack = input.operations.some(operation => operation.op === 'setPack'
+            && record(operation.fields) && own(operation.fields, 'name'));
+        const name = renamesPack ? result.current?.name : target.name;
+        const fields = draftFields({...target,name, current: result.current, media: result.media, merge: result.merge});
+        // Omitted dryRun is a safe preview. Only explicit false publishes.
+        const dryRun = input.dryRun !== false;
+        const doc = {id, ...fields, revision: dryRun ? target.revision : this.#nextRevision(target.revision)};
+        await this.#validate(doc,{verifyOriginalHash:false});
+        if (!dryRun) await this.#commitDoc(doc);
+        return {...doc, changes: result.changes ?? [], dryRun};
+    }
 }

@@ -1,0 +1,50 @@
+name: Isolated preview launch
+on:
+  push:
+    branches: [compat/preview-launch, compat/live-board-integration]
+    paths: ['self-hosted/preview.sh', 'self-hosted/compose.preview.yaml', 'self-hosted/tests/preview-launch.mjs', '.github/workflows/preview-launch.yml']
+  pull_request:
+    branches: [main, compat/integration-preview]
+    paths: ['self-hosted/preview.sh', 'self-hosted/compose.preview.yaml', 'self-hosted/tests/preview-launch.mjs', '.github/workflows/preview-launch.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  preview:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: self-hosted
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: node tests/preview-launch.mjs
+      - name: Actual isolated Docker Compose preview
+        env:
+          PREVIEW_PORT: "4180"
+        run: |
+          export PREVIEW_DATA_DIR="$RUNNER_TEMP/sigamemaker-ci-preview"
+          bash preview.sh init
+          bash preview.sh docker-up
+          bash preview.sh docker-ps
+          test ! -e "$PREVIEW_DATA_DIR/workspace.json"
+          curl -fsS -H 'X-Quiz-Workspace: 1' http://127.0.0.1:4180/api/workspace | python3 -c 'import json,sys; v=json.load(sys.stdin); assert v["migrated"] is False and v["legacy_revision"]==0'
+          curl -fsS -H 'X-Quiz-Workspace: 1' -H 'Content-Type: application/json' --data '{"legacyRevision":0}' http://127.0.0.1:4180/api/workspace/migrate | python3 -c 'import json,sys; assert json.load(sys.stdin)["migrated"]'
+          test -f "$PREVIEW_DATA_DIR/workspace.json"
+          test ! -e "$PWD/data/workspace.json"
+          bash preview.sh docker-down
+          bash preview.sh docker-up
+          curl -fsS -H 'X-Quiz-Workspace: 1' http://127.0.0.1:4180/api/workspace | python3 -c 'import json,sys; assert json.load(sys.stdin)["migrated"]'
+      - name: Stop only isolated Compose preview
+        if: always()
+        env:
+          PREVIEW_PORT: "4180"
+        run: |
+          export PREVIEW_DATA_DIR="$RUNNER_TEMP/sigamemaker-ci-preview"
+          if test -f "$PREVIEW_DATA_DIR/.sigamemaker-preview-v1"; then
+            bash preview.sh docker-logs || true
+            bash preview.sh docker-down
+          fi
