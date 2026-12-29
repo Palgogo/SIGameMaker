@@ -1,0 +1,33 @@
+name: SIQ v5 editor compatibility
+on:
+  push:
+    branches: [main, 'compat/**']
+    paths: ['self-hosted/**', '.github/workflows/siq-compat-roundtrip.yml']
+  pull_request:
+    paths: ['self-hosted/**', '.github/workflows/siq-compat-roundtrip.yml']
+permissions:
+  contents: read
+jobs:
+  browser-roundtrip:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/checkout@v4
+        with:
+          repository: VladimirKhil/SI
+          ref: d6db5a1aa6f548cb0ed2bb0a0f1b7843b39
+          path: official-format
+          sparse-checkout: |
+            assets/siq_5.xsd
+          sparse-checkout-cone-mode: false
+      - run: pip install 'playwright==1.51.0' 'lxml==5.3.2'
+      - run: python -m playwright install --with-deps chromium
+      - run: python self-hosted/tests/compat-roundtrip.py
+        env:
+          SIQ_V5_XSD: official-format/assets/siq_5.xsd

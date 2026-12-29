@@ -2,7 +2,7 @@ import {pointAnswerError,pointValue,readPoint} from './point.js';
 import {revealMode,expandCaptions,captionRecords,restoreCaptions} from './scenario.js';
 import {pricingMetadata,restorePricing} from './pricing.js';
 import {zipSync,unzipSync,strToU8,strFromU8} from './vendor/fflate.js';
-import {answerFormat,numericAnswerError,optionMode,optionError,uid,step,question,questionTypes,questionType,customRevealError,finalRoundError,interludeRoundError,catSettings,catSettingsError,validQuestionPrice,roundOrderError} from './model.js';
+import {answerFormat,numericAnswerError,optionMode,optionError,uid,step,question,questionTypes,questionType,customRevealError,finalRoundError,interludeRoundError,catSettings,catSettingsError,validQuestionPrice,roundOrderError,questionAnswerEntries} from './model.js';
 const ns='https://github.com/VladimirKhil/SI/blob/master/assets/siq_5.xsd';
 export const escapeXML=v=>String(v??'').replace(/[<>&"']/g,c=>({'<':'&lt;','>':'&gt;','&':'&amp;','"':'&quot;',"'":'&apos;'}[c])).replace(/[\x00-\x08\x0B\x0C\x0E-\x1F]/g,'');
 const tag=(n,v)=>`<${n}>${escapeXML(v)}</${n}>`;
@@ -64,16 +64,37 @@ function catParams(q){if(!['bagcat','secretNoQuestion'].includes(questionType(q)
 function infoXML(info){if(!info)return '';return `<info>${['authors','sources'].map(key=>info[key]?`<${key}>${info[key].map(value=>tag(key==='authors'?'author':'source',value)).join('')}</${key}>`:'').join('')}${['comments','showmanComments','extension'].filter(key=>Object.hasOwn(info,key)).map(key=>tag(key,info[key])).join('')}</info>`;}
 function questionInfoXML(q){
  const info={...q.info},sources=info.sources||[];
- info.sources=q.source===sources.join('\n')?sources:q.source?[q.source]:[];
- if(!q.info||Object.hasOwn(info,'showmanComments')||q.comment!==(info.comments||''))info.showmanComments=q.comment;
- return infoXML(info);
+ if(q.source!==sources.join('\n'))info.sources=q.source?[q.source]:[];
+ if(q.comment!==(info.showmanComments??info.comments??''))info.showmanComments=q.comment;
+ return q.info||Object.keys(info).length?infoXML(info):'';
 }
-export function contentXML(p){const orderError=roundOrderError(p.rounds);if(orderError)throw Error(orderError);for(const r of p.rounds)for(const t of r.themes)for(const q of t.questions)if(r.type!=='final'&&!validQuestionPrice(q.price))throw Error('Укажите целую стоимость от 0 до 2147483647.');for(const r of p.rounds){const error=interludeRoundError(r);if(error)throw Error(error);}for(const r of p.rounds)if(r.type==='final'){const error=finalRoundError(r);if(error)throw Error(error);}return `<?xml version="1.0" encoding="utf-8"?><package xmlns="${ns}" name="${escapeXML(p.name)}" version="5" id="${escapeXML(p.id)}" date="${new Date().toLocaleDateString('ru-RU',{timeZone:'Asia/Yerevan'})}" difficulty="${p.difficulty}" language="${escapeXML(p.language)}" generator="SIGameMaker"><info><authors>${p.author?tag('author',p.author):''}</authors>${tag('comments',p.description)}</info><rounds>${p.rounds.map(r=>`<round name="${escapeXML(r.name)}" type="${r.type==='interlude'?'standard':r.type}">${infoXML(r.info)}<themes>${r.themes.map(t=>`<theme name="${escapeXML(t.name)}">${infoXML(t.info)}<questions>${t.questions.map(q=>{const type=questionType(q);const revealError=customRevealError(q);if(revealError)throw Error(revealError);if(!Object.hasOwn(questionTypes,type))throw Error('Неподдерживаемый тип вопроса: '+type);if(q.steps.filter(s=>s.type==='answer').length>1)throw Error('Повторные попытки с подсказками пока не поддерживаются: SIGame раскрывает ответ после первого таймера');if(type==='secretNoQuestion'){
+const packageMetadataAttrs=['date','publisher','restriction','logo','generator','contactUri'];
+function packageMetadataXML(p){
+ const m=p.siqMetadata;
+ if(!m)return ' date="'+new Date().toLocaleDateString('ru-RU',{timeZone:'Asia/Yerevan'})+'" difficulty="'+p.difficulty+'" language="'+escapeXML(p.language)+'" generator="SIGameMaker"';
+ const attrs={...m.attrs};
+ if(p.difficulty!==m.difficulty)attrs.difficulty=p.difficulty;
+ if(p.language!==m.language)attrs.language=p.language;
+ if(m.logoMedia)attrs.logo='@'+filename(m.logoMedia);
+ return [...packageMetadataAttrs,'difficulty','language'].filter(key=>Object.hasOwn(attrs,key)).map(key=>' '+key+'="'+escapeXML(attrs[key])+'"').join('');
+}
+function packageInfoXML(p,manifest){
+ const m=p.siqMetadata;
+ if(!m)return '<info><authors>'+(p.author?tag('author',p.author):'')+'</authors>'+tag('comments',p.description)+'</info>';
+ const info={...(m.info||{})};
+ if(p.author!==m.author)info.authors=p.author?[p.author]:[];
+ if(p.description!==m.description)info.comments=p.description;
+ const tags=Object.hasOwn(m,'tags')?'<tags>'+m.tags.map(v=>tag('tag',v)).join('')+'</tags>':'';
+ return tags+(manifest!==undefined?'<files>'+manifest.map(({name,hash})=>'<file name="'+escapeXML(name)+'" hash="'+escapeXML(hash)+'"/>').join('')+'</files>':'')+(m.info||Object.keys(info).length?infoXML(info):'');
+}
+function textAnswers(q){const primary=q.siqAnswerLists?.primaryPresent===true||q.answer?.trim()?[q.answer]:[];return [...primary,...questionAnswerEntries(q,'alternatives')].map(a=>tag('answer',a)).join('');}
+function wrongAnswers(q){const entries=questionAnswerEntries(q,'wrong');return entries.length?'<wrong>'+entries.map(a=>tag('answer',a)).join('')+'</wrong>':'';}
+export function contentXML(p,manifest){const orderError=roundOrderError(p.rounds);if(orderError)throw Error(orderError);for(const r of p.rounds)for(const t of r.themes)for(const q of t.questions)if(r.type!=='final'&&!validQuestionPrice(q.price))throw Error('Укажите целую стоимость от 0 до 2147483647.');for(const r of p.rounds){const error=interludeRoundError(r);if(error)throw Error(error);}for(const r of p.rounds)if(r.type==='final'){const error=finalRoundError(r);if(error)throw Error(error);}return `<?xml version="1.0" encoding="utf-8"?><package xmlns="${ns}" name="${escapeXML(p.name)}" version="5" id="${escapeXML(p.id)}"${packageMetadataXML(p)}>${packageInfoXML(p,manifest)}<rounds>${p.rounds.map(r=>`<round name="${escapeXML(r.name)}" type="${r.type==='interlude'?'standard':r.type}">${infoXML(r.info)}<themes>${r.themes.map(t=>`<theme name="${escapeXML(t.name)}">${infoXML(t.info)}<questions>${t.questions.map(q=>{const type=questionType(q);const revealError=customRevealError(q);if(revealError)throw Error(revealError);if(!Object.hasOwn(questionTypes,type))throw Error('Неподдерживаемый тип вопроса: '+type);if(q.steps.filter(s=>s.type==='answer').length>1)throw Error('Повторные попытки с подсказками пока не поддерживаются: SIGame раскрывает ответ после первого таймера');if(type==='secretNoQuestion'){
  if(q.steps.some(st=>st.type!=='answer'))throw Error('Кот без вопроса не может содержать сценарий.');
- const answers=[q.answer,...q.alternatives.split('\n')].filter(Boolean).map(a=>tag('answer',a)).join('');
- const wrong=q.wrong?`<wrong>${q.wrong.split('\n').map(a=>tag('answer',a)).join('')}</wrong>`:'';
+ const answers=textAnswers(q);
+ const wrong=wrongAnswers(q);
  return `<question price="${q.price}" type="secretNoQuestion">${questionInfoXML(q)}<params>${catParams(q)}</params><right>${answers}</right>${wrong}</question>`;
-}const marker=q.steps.findIndex(s=>s.type==='answer');const before=q.steps.slice(0,marker<0?undefined:marker).filter(s=>s.type!=='answer');const after=marker<0?[]:q.steps.slice(marker+1).filter(s=>s.type!=='answer');return `<question price="${r.type==='final'?0:q.price}"${r.type==='final'?'':` type="${type==='bagcat'?(catSettings(q).showBeforeTransfer?'secretPublicPrice':'secret'):type}"`}>${questionInfoXML(q)}<params>${catParams(q)}${answerParams(q)}${type==='forAll'&&q.completionMode==='firstCorrect'?'<param name="completionMode">firstCorrect</param>':''}<param name="question" type="content">${expandCaptions(before,q.answerType==='point').map(item).join('')}</param>${q.steps.find(s=>s.type==='answer')?.duration?`<param name="answerDuration">${q.steps.find(s=>s.type==='answer').duration}</param>`:''}${revealMode(q)==='custom'?`<param name="answer" type="content">${expandCaptions(after).map(item).join('')}</param>`:''}</params><right>${q.answerType==='point'?tag('answer',pointValue(q)):q.options?tag('answer',q.correctOption):answerFormat(q)==='number'?tag('answer',Number(q.answer)):[q.answer,...q.alternatives.split('\n')].filter(a=>a.trim()).map(a=>tag('answer',a.trim())).join('')}</right>${answerFormat(q)==='text'&&q.wrong?`<wrong>${q.wrong.split('\n').filter(a=>a.trim()).map(a=>tag('answer',a.trim())).join('')}</wrong>`:''}</question>`;}).join('')}</questions></theme>`).join('')}</themes></round>`).join('')}</rounds></package>`;}
+}const marker=q.steps.findIndex(s=>s.type==='answer');const before=q.steps.slice(0,marker<0?undefined:marker).filter(s=>s.type!=='answer');const after=marker<0?[]:q.steps.slice(marker+1).filter(s=>s.type!=='answer');return `<question price="${r.type==='final'?0:q.price}"${r.type==='final'?'':` type="${type==='bagcat'?(catSettings(q).showBeforeTransfer?'secretPublicPrice':'secret'):type}"`}>${questionInfoXML(q)}<params>${catParams(q)}${answerParams(q)}${type==='forAll'&&q.completionMode==='firstCorrect'?'<param name="completionMode">firstCorrect</param>':''}<param name="question" type="content">${expandCaptions(before,q.answerType==='point').map(item).join('')}</param>${q.steps.find(s=>s.type==='answer')?.duration?`<param name="answerDuration">${q.steps.find(s=>s.type==='answer').duration}</param>`:''}${revealMode(q)==='custom'?`<param name="answer" type="content">${expandCaptions(after).map(item).join('')}</param>`:''}</params><right>${q.answerType==='point'?tag('answer',pointValue(q)):q.options?tag('answer',q.correctOption):answerFormat(q)==='number'?tag('answer',Number(q.answer)):textAnswers(q)}</right>${answerFormat(q)==='text'?wrongAnswers(q):''}</question>`;}).join('')}</questions></theme>`).join('')}</themes></round>`).join('')}</rounds></package>`;}
 const archiveLimit=250*1024*1024,xmlLimit=16*1024*1024;
 // Some browsers append duplicate counters after unfamiliar extensions.
 export function siqFilename(name,now=new Date()){
@@ -84,7 +105,7 @@ export function siqFilename(name,now=new Date()){
  return `${base} (${day} ${time}-${String(now.getMilliseconds()).padStart(3,'0')}).siq`;
 }
 export async function exportSIQ(p,media){
- const files={'content.xml':strToU8(contentXML(p))};
+ const files={};
  const captions=p.rounds.flatMap(r=>r.themes.flatMap(t=>t.questions)).map(captionRecords);
  if(captions.some(records=>records.length))files['SIStudio-captions.json']=strToU8(JSON.stringify({version:1,captions}));
  if(p.pricing||p.rounds.some(r=>Object.hasOwn(r,'priceMultiplier')||r.type==='interlude'))files['SIGameMaker.json']=strToU8(JSON.stringify(pricingMetadata(p)));
@@ -92,6 +113,25 @@ export async function exportSIQ(p,media){
   const blob=media.get(s.mediaId);if(!blob)throw Error('Не найден файл '+s.filename);
   files[`${folder[s.type]}/${filename(s)}`]=blob;
  }
+ if(p.siqMetadata?.logoMedia){
+  const s=p.siqMetadata.logoMedia,blob=media.get(s.mediaId);if(!blob)throw Error('Не найден файл логотипа пака '+s.filename);
+  files['Images/'+filename(s)]=blob;
+ }
+ for(const s of p.siqMetadata?.extraMedia||[]){
+  const blob=media.get(s.mediaId);if(!blob)throw Error('Не найден дополнительный файл пака '+s.filename);
+  files[folder[s.type]+'/'+filename(s)]=blob;
+ }
+ let manifest;
+ if(p.siqMetadata?.fileManifest){
+  manifest=[];
+  for(const [name,data] of Object.entries(files).sort(([a],[b])=>a<b?-1:a>b?1:0)){
+   if(!/^(Images|Audio|Video)\//.test(name))continue;
+   const bytes=data instanceof Blob?await data.arrayBuffer():data;
+   const hash=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),b=>b.toString(16).padStart(2,'0')).join('').toUpperCase();
+   manifest.push({name,hash});
+  }
+ }
+ files['content.xml']=strToU8(contentXML(p,manifest));
  if(files['content.xml'].length>xmlLimit)throw Error('Описание пака content.xml превышает 16 МБ. Разделите пак.');
  if(Object.keys(files).length>10000)throw Error('В паке слишком много файлов. Разделите пак.');
  // Stored ZIP entries use 76 header bytes plus two copies of the UTF-8 filename.
@@ -156,7 +196,7 @@ export function importSIQ(bytes,decisions={}){
  const doc=new DOMParser().parseFromString(source,'application/xml');const parseError=doc.querySelector('parsererror');if(parseError)fail(`Повреждён content.xml: ${txt(parseError).trim()||'ошибка синтаксиса XML'}`,'xml');
  const root=doc.documentElement;if(root.localName!=='package')fail(`Корневой элемент XML — «${root.localName}», ожидался package.`,'root');
  const version=Number(root.getAttribute('version'));if(version!==4&&version!==5)fail(`Версия SIQ «${root.getAttribute('version')||'не указана'}» не поддерживается. Поддерживаются SIQ 4 и 5.`,'version');
- const media=new Map(),refs=new Map(),problems=[],repairs=[];
+ const media=new Map(),refs=new Map(),problems=[],repairs=[],warnings=[],manifestExpected=[];
  let target=null;
  const report=(location,message,code='unsupported',details={})=>problems.push({location,message,code,target:target?{...target}:null,...details});
  const emptyQuestion=(qe,final)=>question(final?0:Math.max(0,Math.trunc(Number(qe?.getAttribute('price'))||0)));
@@ -205,7 +245,20 @@ export function importSIQ(bytes,decisions={}){
   }
   return s;
  }
- const info=child(root,'info'),p={id:root.getAttribute('id')||uid(),name:root.getAttribute('name')||'Импортированный пак',author:children(child(info,'authors'),'author').map(txt).join(', '),description:txt(child(info,'comments')),difficulty:Number(root.getAttribute('difficulty'))||5,language:root.getAttribute('language')||'ru-RU',rounds:[]};
+ const info=version===5?readInfo(root,'Пак','пака'):{authors:children(child(child(root,'info'),'authors'),'author').map(txt),comments:txt(child(child(root,'info'),'comments'))},difficulty=root.hasAttribute('difficulty')?Number(root.getAttribute('difficulty')):5;
+ const p={id:root.getAttribute('id')||uid(),name:root.getAttribute('name')||'Импортированный пак',author:(info?.authors||[]).join(', '),description:info?.comments||'',difficulty:Number.isFinite(difficulty)?difficulty:5,language:root.getAttribute('language')||'ru-RU',rounds:[]};
+ if(version===5){
+  const attrs=Object.fromEntries([...packageMetadataAttrs,'difficulty','language'].filter(key=>root.hasAttribute(key)).map(key=>[key,root.getAttribute(key)]));
+  const m=p.siqMetadata={attrs,info,author:p.author,description:p.description,difficulty:p.difficulty,language:p.language};
+  const tags=child(root,'tags');if(tags)m.tags=children(tags,'tag').map(txt);
+  for(const key of ['global']){
+   const location='Пак → '+key;if(child(root,key)&&!decisions.skipInfo?.has(location))report(location,'Метаданные <'+key+'> пока нельзя перенести без риска потери ссылок или хешей. Можно пропустить только этот блок в импортируемой копии.','unsupported-info',{canSkipInfo:true});
+  }
+  if(attrs.logo?.startsWith('@')&&attrs.logo.length>1){
+   const el=doc.createElement('item');el.setAttribute('type','image');el.setAttribute('isRef','True');el.textContent=attrs.logo.slice(1);
+   m.logoMedia=attempt('Пак → логотип',()=>readItem(el));
+  }
+ }
  for(const [ri,re]of children(child(root,'rounds'),'round').entries()){
   // Match SIPackages.Round.ConvertType and the historical spelling of RoundTypes.Standart.
   const rawType=re.getAttribute('type')||'standard';
@@ -231,7 +284,8 @@ export function importSIQ(bytes,decisions={}){
     if(child(qe,'script'))report(location,'Собственный сценарий <script> нельзя перенести без потери игровой логики.','script');
     for(const param of children(legacyType,'param'))report(location,`Старый параметр типа «${param.getAttribute('name')||'без имени'}» со значением «${txt(param)}» пока не поддерживается.`,'legacy-param');
     const questionInfo=readInfo(qe,location,'вопроса'),answers=children(child(qe,'right'),'answer').map(txt);
-    const q={id:uid(),type,price:Number(qe.getAttribute('price'))||0,answer:answers[0]||'',alternatives:answers.slice(1).join('\n'),wrong:children(child(qe,'wrong'),'answer').map(txt).join('\n'),comment:questionInfo?.showmanComments??questionInfo?.comments??'',source:(questionInfo?.sources||[]).join('\n'),...(questionInfo?{info:questionInfo}:{}),steps:[]};
+    const wrong=children(child(qe,'wrong'),'answer').map(txt);
+    const q={id:uid(),type,price:Number(qe.getAttribute('price'))||0,answer:answers[0]||'',alternatives:answers.slice(1).join('\n'),wrong:wrong.join('\n'),siqAnswerLists:{primaryPresent:answers.length>0,alternatives:answers.slice(1),wrong},comment:questionInfo?.showmanComments??questionInfo?.comments??'',source:(questionInfo?.sources||[]).join('\n'),...(questionInfo?{info:questionInfo}:{}),steps:[]};
     const params=children(child(qe,'params'),'param'),seen=new Set();
     for(const param of params){const name=param.getAttribute('name');if(seen.has(name))report(location,`Параметр «${name}» задан несколько раз.`,'duplicate-param');seen.add(name);if(!['question','answer','answerDuration',...(version===5?['answerType','answerOptions','answerDeviation']:[]),...(type==='forAll'?['completionMode']:[]),...(['bagcat','secretNoQuestion'].includes(type)?['theme','price','selectionMode']:[])].includes(name))report(location,`Параметр вопроса «${name||'без имени'}» (тип «${param.getAttribute('type')||'simple'}») пока не поддерживается.`,'question-param');}
     if(type==='forAll'){
@@ -274,6 +328,27 @@ export function importSIQ(bytes,decisions={}){
   p.rounds.push(r);
  }
  target=null;
+ if(p.siqMetadata&&child(root,'files')&&!decisions.skipInfo?.has('Пак → files')){
+  const entries=children(child(root,'files'),'file'),seen=new Set(),extra=[];
+  let malformed=false,missing=0;
+  for(const entry of entries){
+   const name=entry.getAttribute('name'),hash=entry.getAttribute('hash');
+   const match=name?.match(/^(Images|Audio|Video)\/(.+)$/);
+   if(!match||!hash||!/^[a-f0-9]{64}$/i.test(hash)||seen.has(name)||entry.children.length){malformed=true;continue;}
+   seen.add(name);
+   const path=attempt('Пак → files',()=>resolve(name));
+   if(!path){missing++;continue;}
+   if(refs.has(path)){manifestExpected.push({mediaId:refs.get(path),hash});continue;}
+   const el=doc.createElement('item');el.setAttribute('type',{Images:'image',Audio:'audio',Video:'video'}[match[1]]);el.setAttribute('isRef','True');el.textContent=match[2];
+   const content=attempt('Пак → files',()=>readItem(el));if(content){extra.push(content);manifestExpected.push({mediaId:content.mediaId,hash});}
+  }
+  if(malformed)report('Пак → files','В списке хешей есть неподдерживаемые записи. Можно пропустить только список хешей.','unsupported-info',{canSkipInfo:true});
+  else{
+   p.siqMetadata.fileManifest=true;
+   p.siqMetadata.extraMedia=extra;
+   if(missing)warnings.push({code:'missing-file-manifest-entry',count:missing,message:'Из списка хешей '+missing+' файлов отсутствуют в архиве. При экспорте список будет заново рассчитан по фактическим медиафайлам.'});
+  }
+ }
  const orderError=roundOrderError(p.rounds);if(orderError)report('Пак',orderError,'round-order');
  if(!p.rounds.length)report('Пак','В паке нет раундов.','empty-package');
  if((decisions.clearRounds?.size||decisions.clearQuestions?.size)&&
@@ -282,5 +357,18 @@ export function importSIQ(bytes,decisions={}){
  }
  if(problems.length)throw new SIQImportError(problems);
  if(files['SIStudio-captions.json']?.length<16*1024*1024){try{const data=JSON.parse(strFromU8(files['SIStudio-captions.json'])),qs=p.rounds.flatMap(r=>r.themes.flatMap(t=>t.questions));if(data.version===1&&Array.isArray(data.captions)&&data.captions.length===qs.length)qs.forEach((q,i)=>restoreCaptions(q,data.captions[i]));}catch{ /* Optional caption hints cannot override XML content. */ }}
- if(files['SIGameMaker.json']?.length<128*1024){try{restorePricing(p,JSON.parse(strFromU8(files['SIGameMaker.json'])));}catch{ /* Optional editor settings must not prevent opening the questions. */ }}return {pack:p,media,repairs};
+ if(files['SIGameMaker.json']?.length<128*1024){try{restorePricing(p,JSON.parse(strFromU8(files['SIGameMaker.json'])));}catch{ /* Optional editor settings must not prevent opening the questions. */ }}return {pack:p,media,repairs,warnings,manifestExpected};
+}
+
+// Verify official SHA-256 records at the async browser entry-point; the original
+// archive is untouched. Never keep stale hashes if the user accepts a repair.
+export async function verifyImportHashes(result){
+ const warnings=[...(result.warnings||[])];let stale=0;
+ for(const {mediaId,hash} of result.manifestExpected||[]){
+  const blob=result.media.get(mediaId);if(!blob)continue;
+  const actual=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',await blob.arrayBuffer())),b=>b.toString(16).padStart(2,'0')).join('');
+  if(actual!==hash.toLowerCase())stale++;
+ }
+ if(stale)warnings.push({code:'stale-file-manifest-hash',count:stale,message:'Хеши '+stale+' файлов не совпадают с фактическими байтами. При экспорте они будут пересчитаны.'});
+ return warnings;
 }

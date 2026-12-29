@@ -11,8 +11,8 @@ import {createPanelMotion} from './panel-motion.js';
 import {roundMultiplier,newRoundTheme,newQuestionPrice,newRound,validMultiplier,interludePrice,roundSettingsError,applyRoundSettings,resizedThemeQuestions} from './pricing.js';
 import {scenarioParts,insertScenarioStep,ensureAnswerStep,removeScenarioStep,revealMode,setRevealMode,canReorderScenario} from './scenario.js';
 import {pointImage,pointRadius,pointAnswerError,pointAt,pointMarker} from './point.js';
-import {answerFormat,setAnswerFormat,restoreQuestionDraft,numericAnswerError,numericAnswerRange,isAnswerInteger,renameOption,optionMode,selectedOptionIndex,selectOption,setOptionMode,invalidOptionLabels,duplicateOptionIndices,orderOptionLabels,optionError,uid,kinds,stepKind,step,stepSummary,question,initial,questions,issues,answerEntries,updateAnswerEntries,questionChecklist,questionTypes,questionType,isAuction,auctionLabel,answerLabel,canAddQuestion,catSettings,catSettingsError} from './model.js';
-import {exportSIQ,siqFilename} from './siq.js';
+import {answerFormat,setAnswerFormat,restoreQuestionDraft,numericAnswerError,numericAnswerRange,isAnswerInteger,renameOption,optionMode,selectedOptionIndex,selectOption,setOptionMode,invalidOptionLabels,duplicateOptionIndices,orderOptionLabels,optionError,uid,kinds,stepKind,step,stepSummary,question,initial,questions,issues,questionAnswerEntries,questionAnswerEdit,setQuestionAnswerEntries,questionChecklist,questionTypes,questionType,isAuction,auctionLabel,answerLabel,canAddQuestion,catSettings,catSettingsError} from './model.js';
+import {exportSIQ,siqFilename,verifyImportHashes} from './siq.js';
 import {importReportHTML,importReadyHTML} from './import-report.js';
 import {createImportReview} from './import-review.js';
 import {createImportMotion} from './import-motion.js';
@@ -261,13 +261,13 @@ function editOptions(action,index){
 }
 function editor(){const t=activeTheme(),q=activeQuestion();if(!q)return `<section class="studio-question-pane studio-empty"><span>✦</span><h2>С чего начнём?</h2><p>Добавьте тему или выберите вопрос на поле слева.</p>${btn(t?'add-question':activeRound()?'add-theme':'add-round','+ Добавить '+(t?'вопрос':activeRound()?'тему':'раунд'),'primary')}</section>`;const bad=issues(pack,media).some(x=>x.question===q.id);return `<section class="studio-question-pane" aria-labelledby="question-title"><div class="studio-question-heading ${activeRound()?.type==='final'?'studio-final-question-heading':''}"><div>${questionHeadingHTML(t,q,bad)}</div><div class="studio-question-actions">${btn('preview','▷ Смотреть','secondary','title="Предпросмотр вопроса"')}${btn('delete-question',icon('trash'),'icon-button studio-delete-question',activeRound()?.type==='final'&&t.questions.length===1?'aria-label="Удалить тему с вопросом" title="Удалить тему с вопросом"':'aria-label="Удалить вопрос" title="Удалить вопрос"')}</div></div><div class="question-layout"><div class="studio-question-content" data-question="${q.id}">${scenarioHTML(q)}</div><aside class="question-inspector" aria-label="Ответ и правила"><div class="studio-answer-panel" data-answer-panel>${answerCardHTML(q)}</div>${questionTypeHTML(q)}${formatHTML(q)}</aside></div></section>`;}
 const answerListTitles={alternatives:'Другие верные формулировки',wrong:'Неверные ответы'};
-function answerListHTML(q,field){const entries=answerEntries(q[field]),title=answerListTitles[field];
+function answerListHTML(q,field){const entries=questionAnswerEntries(q,field),title=answerListTitles[field];
  return `<section class="studio-answer-list" data-answer-list="${field}" aria-label="${title}"><ul role="list"><li class="studio-answer-list-heading" role="presentation">${title}:</li>${entries.map((text,i)=>`<li>${btn('answer-entry-edit',e(text),'studio-answer-entry',`data-answer-field="${field}" data-index="${i}" aria-label="Изменить ответ: ${e(text)}" title="${e(text)} — изменить"`)}</li>`).join('')}<li class="studio-answer-add-slot" role="presentation">${btn('answer-entry-add','+','studio-answer-list-add',`data-answer-field="${field}" aria-label="Добавить: ${title.toLowerCase()}" title="Добавить ответ"`)}</li></ul></section>`;
 }
 
 function updateAnswerList(q,field,{index,after,remove}){
  const card=$('.studio-answer'),list=card?.querySelector(`[data-answer-list="${field}"]`);if(!card||!list)return;
- const inserted=index===null&&!remove?(after===null?answerEntries(q[field]).length-1:after+1):null;
+ const inserted=index===null&&!remove?(after===null?questionAnswerEntries(q,field).length-1:after+1):null;
  const items=phase=>{
   const result=new Map();
   for(const group of card.querySelectorAll('[data-answer-list]'))for(const li of group.querySelectorAll('li')){
@@ -291,23 +291,23 @@ function toggleAnswerExtra(button){
 }
 function answerEntryPopup(anchor,edit=false){
  const q=activeQuestion(),field=anchor.dataset.answerField;if(!q||!Object.hasOwn(answerListTitles,field))return;
- const entries=answerEntries(q[field]),index=edit?Number(anchor.dataset.index):null,after=anchor.hasAttribute('data-after')?Number(anchor.dataset.after):null;
- if(edit&&(!Number.isInteger(index)||!entries[index]))return;
- dialog(edit?'Изменить ответ':field==='alternatives'?'Добавить верную формулировку':'Добавить неверный ответ',`<form id="answer-entry-form" class="studio-answer-entry-form" data-question="${q.id}" data-answer-field="${field}" ${index===null?'':`data-index="${index}"`} ${after===null?'':`data-after="${after}"`}><label for="answer-entry-input">${field==='alternatives'?'Верная формулировка':'Неверный ответ'}</label><input id="answer-entry-input" name="text" value="${e(edit?entries[index]:'')}" placeholder="Введите ответ" required autocomplete="off"><div class="dialog-footer">${edit?btn('answer-entry-delete',icon('trash')+' Удалить','studio-answer-entry-delete'):''}${btn('save-answer-entry',edit?'Сохранить':'Добавить','primary','type="submit"')}</div></form>`,'',anchor);
- const form=$('#answer-entry-form');form.dataset.original=q[field]||'';$('#dialog').classList.add('studio-answer-entry-dialog');positionSettings();
+ const entries=questionAnswerEntries(q,field),index=edit?Number(anchor.dataset.index):null,after=anchor.hasAttribute('data-after')?Number(anchor.dataset.after):null;
+ if(edit&&(!Number.isInteger(index)||index<0||index>=entries.length))return;
+ dialog(edit?'Изменить ответ':field==='alternatives'?'Добавить верную формулировку':'Добавить неверный ответ',`<form id="answer-entry-form" class="studio-answer-entry-form" data-question="${q.id}" data-answer-field="${field}" ${index===null?'':`data-index="${index}"`} ${after===null?'':`data-after="${after}"`}><label for="answer-entry-input">${field==='alternatives'?'Верная формулировка':'Неверный ответ'}</label><textarea id="answer-entry-input" name="text" placeholder="Введите ответ" required autocomplete="off">${e(edit?entries[index]:'')}</textarea><div class="dialog-footer">${edit?btn('answer-entry-delete',icon('trash')+' Удалить','studio-answer-entry-delete'):''}${btn('save-answer-entry',edit?'Сохранить':'Добавить','primary','type="submit"')}</div></form>`,'',anchor);
+ const form=$('#answer-entry-form');form.dataset.original=JSON.stringify(questionAnswerEntries(q,field));$('#dialog').classList.add('studio-answer-entry-dialog');positionSettings();
  // This window opens specifically for text input; the close button never receives initial focus.
  form.elements.text.focus({preventScroll:true});
 }
 async function saveAnswerEntry(form,remove=false){
  if(panelMotion.isClosing($('#dialog')))return;
  const q=activeQuestion(),field=form.dataset.answerField;if(!q||q.id!==form.dataset.question||!Object.hasOwn(answerListTitles,field))return;
- if((q[field]||'')!==form.dataset.original){toast('Список изменился. Откройте ответ заново.');return;}
+ if(JSON.stringify(questionAnswerEntries(q,field))!==form.dataset.original){toast('Список изменился. Откройте ответ заново.');return;}
  const index=form.hasAttribute('data-index')?Number(form.dataset.index):null,after=form.hasAttribute('data-after')?Number(form.dataset.after):null;
- let next;try{next=updateAnswerEntries(q[field],{text:form.elements.text.value,index,after,remove});}catch(err){form.elements.text.setCustomValidity(err.message);form.elements.text.reportValidity();return;}
- const modified=next!==q[field];if(modified){snapshot();q[field]=next;focused=false;changed(false);}
+ let next;try{next=questionAnswerEdit(q,field,{text:form.elements.text.value,index,after,remove});}catch(err){form.elements.text.setCustomValidity(err.message);form.elements.text.reportValidity();return;}
+ const modified=JSON.stringify(next)!==form.dataset.original;if(modified){snapshot();setQuestionAnswerEntries(q,field,next);focused=false;changed(false);}
  await closeDialog();if(screen!=='editor'||activeQuestion()!==q)return;
  if(modified)updateAnswerList(q,field,{index,after,remove});
- const list=$(`[data-answer-list="${field}"]`),newIndex=remove?null:index??(after===null?answerEntries(next).length-1:after+1);
+ const list=$(`[data-answer-list="${field}"]`),newIndex=remove?null:index??(after===null?next.length-1:after+1);
  const target=newIndex===null?list?.querySelector('.studio-answer-list-add'):list?.querySelector(`[data-action="answer-entry-edit"][data-index="${newIndex}"]`);target?.focus({preventScroll:true});
 
 }
@@ -926,6 +926,7 @@ async function openReviewedPack(button){
 }
 async function finishImport(session,state){
  const result=state.result;if(pendingImport!==session)return;
+ const warnings=await verifyImportHashes(result);if(warnings.length&&!confirm(warnings.map(w=>w.message).join('\n')+'\nПродолжить импорт копии?')){pendingImport=null;closeDialog();return;}
  const incoming=questions(result.pack);
  const filled=incoming.filter(q=>q.steps.some(st=>st.mediaId||st.value?.trim())).length;
  if(!filled&&!incoming.some(q=>q.type==='secretNoQuestion'||q.answer?.trim()||q.wrong?.trim()||q.alternatives?.trim()))throw Error('В паке нет текста вопросов, ответов или медиа. Проверьте исходный .siq. Пустая копия не заменит черновик.');

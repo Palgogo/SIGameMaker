@@ -278,7 +278,7 @@ dialog.studio-round-picker{width:402px}
 .studio-answer-entry:hover{background:#ffffff20;border-color:#ffffff44}
 .studio-settings-popover.studio-answer-entry-dialog{width:340px}
 .studio-answer-entry-form>label{display:block;font-size:14px;color:#6c819f;margin-bottom:8px;line-height:1.5}
-.studio-answer-entry-form>input{width:100%;font-size:16px;min-height:44px}.studio-answer-entry-form .dialog-footer{margin-top:16px}
+.studio-answer-entry-form>input,.studio-answer-entry-form>textarea{width:100%;font-size:16px;min-height:44px}.studio-answer-entry-form .dialog-footer{margin-top:16px}
 .studio-answer-entry-delete{display:flex;align-items:center;gap:6px;margin-right:auto;color:#c44758;font-size:14px;padding:8px 0}.studio-answer-entry-delete svg{width:17px;height:17px}
 @media(prefers-reduced-motion:reduce){.studio-extra-reveal,.studio-extra-chevron{transition:none}}
 
