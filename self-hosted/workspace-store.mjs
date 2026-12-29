@@ -299,10 +299,10 @@ export class WorkspaceStore {
         this.#manifest = manifest;
     }
 
-    async #validate(doc) {
+    async #validate(doc,{verifyOriginalHash=true}={}) {
         jsonBytes(doc, MAX_DOCUMENT, 'Draft too large');
         await this.#verifyRefs(doc);
-        if (doc.originalImportId) await this.#verifyOriginal(doc.originalImportId);
+        if (doc.originalImportId) await this.#verifyOriginal(doc.originalImportId,{verifyHash:verifyOriginalHash});
     }
 
     /** Called under the same server serialization lock as legacy PUT. */
@@ -441,7 +441,10 @@ export class WorkspaceStore {
         if (current.originalImportId && fields.originalImportId===null)
             throw invalid('Cannot detach an original import from an existing draft','invalid_original_import');
         const doc = {id, ...fields, revision: this.#nextRevision(current.revision)};
-        await this.#validate(doc);
+        // New provenance bindings must reverify SHA. Avoid rehashing a
+        // potentially 250 MiB original on every ordinary autosave; unchanged
+        // bindings still require a valid accepted record and matching size.
+        await this.#validate(doc,{verifyOriginalHash:doc.originalImportId!==current.originalImportId});
         await this.#commitDoc(doc);
         return doc;
     }

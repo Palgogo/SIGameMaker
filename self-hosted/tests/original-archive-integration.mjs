@@ -93,10 +93,23 @@ try{
  await json(attempts+'/'+pending.id+'/report','POST',{status:'accepted',report:{tooLarge:'x'.repeat(255*1024)}},413);
  assert.equal((await json(attempts+'/'+pending.id)).status,'pending');
  const report={warningCount:0,rounds:1,details:['neutral accepted'],format:'v5'};
+ // Same-length corruption must not let an attempt finalize or become
+ // provenance for a new revision. Test repairs only its own fixture.
+ const originalFile=join(originalDir,'archives',hash);
+ const sameSizeCorruption=Buffer.from(neutral);sameSizeCorruption[0]^=255;
+ await writeFile(originalFile,sameSizeCorruption);
+ assert.equal((await json(attempts+'/'+pending.id+'/report','POST',{status:'accepted',report},409)).code,'original_corrupt');
+ assert.equal((await json(attempts+'/'+pending.id)).status,'pending');
+ await writeFile(originalFile,neutral);
  const completed=await finish(pending.id,'accepted',report);
  assert.equal(completed.status,'accepted');assert.deepEqual(completed.report,report);
  assert.equal((await json(attempts+'/'+pending.id+'/report','POST',{status:'failed',report:{}},409)).code,'import_already_finalized');
  assert.deepEqual(await json(attempts+'/'+pending.id),completed);
+ await writeFile(originalFile,sameSizeCorruption);
+ const beforeCorruptBind=await json(prefix);
+ assert.equal((await json(drafts,'POST',{...fields,originalImportId:pending.id},409)).code,'original_corrupt');
+ assert.deepEqual(await json(prefix),beforeCorruptBind);
+ await writeFile(originalFile,neutral);
  await upload(otherHash,other);
  const rejected=await begin(otherHash,'Unreadable.siq');
  const rejectedReport=await finish(rejected.id,'failed',{errors:[{code:'invalid_zip',message:'Neutral invalid archive'}]});

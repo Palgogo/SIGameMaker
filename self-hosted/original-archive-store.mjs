@@ -165,17 +165,17 @@ export class OriginalArchiveStore {
   const report=safeReport(input.report),attempt=await this.get(id);
   if(attempt.status!=='pending')throw fail(409,'Import report already finalized','import_already_finalized');
   // An outcome is bound to the same original, not another uploaded archive.
-  const archive=await this.#checkedArchive(attempt.sha256);
+  const archive=await this.#checkedArchive(attempt.sha256,{verifyHash:true});
   if(archive.bytes!==attempt.bytes)throw fail(409,'Original archive size changed','original_corrupt');
   await writeRecord(this.#attempt(id,'.report'),{id,status:input.status,completedAt:new Date().toISOString(),report});
   return this.get(id);
  }
- async verifyAccepted(id){
+ async verifyAccepted(id,{verifyHash=true}={}){
   let attempt;
   try{attempt=await this.get(id);}
   catch(e){if(e.code==='import_not_found')throw fail(400,'Draft refers to an unknown import attempt','invalid_original_import');throw e;}
   if(attempt.status!=='accepted')throw fail(400,'Draft must refer to an accepted import attempt','invalid_original_import');
-  const archive=await this.#checkedArchive(attempt.sha256);
+  const archive=await this.#checkedArchive(attempt.sha256,{verifyHash});
   if(archive.bytes!==attempt.bytes)throw fail(409,'Original archive size changed','original_corrupt');
  }
 }

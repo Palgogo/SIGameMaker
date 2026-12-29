@@ -61,7 +61,7 @@ async function verifyRefs(input){
 const originals=new OriginalArchiveStore(data);
 let archiveSerial=Promise.resolve();
 const archiveLock=fn=>{const task=archiveSerial.then(fn);archiveSerial=task.catch(()=>{});return task;};
-const workspace=await WorkspaceStore.open({data,atomic,verifyRefs,verifyOriginal:id=>originals.verifyAccepted(id)});
+const workspace=await WorkspaceStore.open({data,atomic,verifyRefs,verifyOriginal:(id,opts)=>originals.verifyAccepted(id,opts)});
 const workspacePreview=process.env.WORKSPACE_PREVIEW==='1';
 function requireWorkspace(){
  if(!workspacePreview)throw workspaceError(404,'Workspace preview is disabled','workspace_disabled');
