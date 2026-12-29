@@ -48,7 +48,9 @@ sigamemaker copy-data /absolute/offline/snapshot --confirm-stopped
 sigamemaker run
 ```
 
-The source is untouched; copy refuses an existing destination, symlinks,
+The source is untouched; the destination replaces only the old launcher marker
+and transient lock with native ownership markers, so the old preview launcher
+cannot adopt the new copy. Copy refuses an existing destination, symlinks,
 nonregular files, or a changing source. Inspect the editor and export a test
 pack. Existing migrated snapshots retain their contents; a legacy snapshot
 still requires explicit activation.

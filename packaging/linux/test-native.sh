@@ -18,10 +18,13 @@ if [[ $phase == initialize ]]; then
  if SIGAMEMAKER_DATA_DIR="$1/unknown" "$bin" run; then exit 1; fi
  test "$(cat "$1/unknown/sentinel")" = untouched
  mkdir -p "$1/offline"; printf 'neutral offline data' > "$1/offline/sentinel"
+ printf '%s\n' SIGAMEMAKER_PREVIEW_V1 > "$1/offline/.sigamemaker-preview-v1"
  "$bin" copy-data "$1/offline" --confirm-stopped
  if "$bin" copy-data "$1/offline" --confirm-stopped; then exit 1; fi
  test "$(cat "$1/offline/sentinel")" = 'neutral offline data'
  cmp "$1/offline/sentinel" "$SIGAMEMAKER_DATA_DIR/sentinel"
+ test -f "$1/offline/.sigamemaker-preview-v1"
+ test ! -e "$SIGAMEMAKER_DATA_DIR/.sigamemaker-preview-v1"
 fi
 "$bin" run >"$1/server.log" 2>&1 &
 pid=$!

@@ -43,6 +43,8 @@ create(){
   [[ -z $(find "$src" ! -type d ! -type f -print -quit) ]] || die 'Source contains symlinks or nonregular files.'
   cp -a --no-preserve=ownership --reflink=auto -- "$src/." "$staging/"
   diff -qr -- "$src" "$staging" >/dev/null || die 'Source changed during copy.'
+  # The old preview launcher must not recognize the new native-owned copy.
+  rm -f -- "$staging/.sigamemaker-preview-v1" "$staging/.sigamemaker-native.lock"
  fi
  chmod 700 -- "$staging"
  printf '%s\n' SIGAMEMAKER_NATIVE_V1 > "$staging/.sigamemaker-native-v1"
