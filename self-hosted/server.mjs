@@ -6,6 +6,7 @@ import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {Transform} from 'node:stream';
 import {pipeline} from 'node:stream/promises';
+import {WorkspaceStore,draftFields,workspaceError} from './workspace-store.mjs';
 
 const root=path.dirname(fileURLToPath(import.meta.url));
 const web=path.join(root,'web');
@@ -39,13 +40,30 @@ async function verifyRefs(input){
   if(++nodes>1_000_000||depth>100)throw error(400,'Draft exceeds nesting limit');
   if(!v||typeof v!=='object')return;
   if(Object.hasOwn(v,'__quizBlob')){
-   if(typeof v.__quizBlob!=='string'||!sha.test(v.__quizBlob)||typeof v.type!=='string'||v.type.length>200)throw error(400,'Invalid media reference');
+   if(typeof v.__quizBlob!=='string'||!sha.test(v.__quizBlob)||typeof v.type!=='string'||v.type.length>200||Object.hasOwn(v,'__quizMap'))throw error(400,'Invalid media reference');
    refs.add(v.__quizBlob);
   }
+  if(Object.hasOwn(v,'__quizMap')&&(!Array.isArray(v.__quizMap)||v.__quizMap.some(entry=>!Array.isArray(entry)||entry.length!==2)))throw error(400,'Invalid encoded map');
   for(const x of Object.values(v))visit(x,depth+1);
  }
  visit(input);
- for(const ref of refs)if(!await exists(path.join(blobs,ref)))throw error(400,'Missing media blob');
+ const all=[...refs];
+ for(let offset=0;offset<all.length;offset+=64){
+  const present=await Promise.all(all.slice(offset,offset+64).map(async ref=>{
+   try{return (await fs.lstat(path.join(blobs,ref))).isFile();}catch(e){if(e.code==='ENOENT')return false;throw e;}
+  }));
+  if(present.some(value=>!value))throw error(400,'Missing media blob');
+ }
+}
+// Storage preview is opt-in: the shipped single-project UI does not yet
+// speak the multi-project API. Never migrate as a side effect of a read.
+const workspace=await WorkspaceStore.open({data,atomic,verifyRefs});
+const workspacePreview=process.env.WORKSPACE_PREVIEW==='1';
+function requireWorkspace(){
+ if(!workspacePreview)throw workspaceError(404,'Workspace preview is disabled','workspace_disabled');
+}
+function requireMigrated(){
+ if(!workspace.migrated)throw workspaceError(409,'Explicit migration is required','workspace_uninitialized');
 }
 const mime={'.html':'text/html; charset=utf-8','.js':'text/javascript; charset=utf-8','.css':'text/css; charset=utf-8','.png':'image/png','.jpg':'image/jpeg','.svg':'image/svg+xml','.json':'application/json','.txt':'text/plain; charset=utf-8','.xml':'application/xml'};
 const policy="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; media-src 'self' blob:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'";
@@ -59,6 +77,8 @@ const server=http.createServer(async(req,res)=>{
    if(pathname==='/api/state'&&req.method==='PUT'){
     const next=await readJson(req);
     return await lock(async()=>{
+     if(!workspace.legacyWritable)throw workspaceError(409,'Legacy workspace has been migrated. Preserve unsaved edits; use the preview API.','workspace_migrated');
+     if(!next||typeof next!=='object'||Array.isArray(next)||!Number.isSafeInteger(next.revision)||next.revision<0)throw error(400,'Invalid draft revision');
      if(next.revision!==state.revision)throw error(409,'Draft changed on another device. Export unsaved edits before reloading.');
      if(!Array.isArray(next.media)||!Object.hasOwn(next,'current')||!Object.hasOwn(next,'merge'))throw error(400,'Invalid draft');
      await verifyRefs(next);
@@ -69,6 +89,50 @@ const server=http.createServer(async(req,res)=>{
      for(const file of files.slice(0,Math.max(0,files.length-MAX_HISTORY)))await fs.rm(path.join(history,file)).catch(()=>{});
      return json(res,200,{revision:state.revision});
     });
+   }
+   if(pathname==='/api/workspace'||pathname.startsWith('/api/workspace/')){
+    requireWorkspace();
+    if(pathname==='/api/workspace'&&req.method==='GET'){
+     return json(res,200,workspace.migrated?{...workspace.summary(),migrated:true}:{schema_version:1,migrated:false,legacy_revision:state.revision,drafts:[]});
+    }
+    if(pathname==='/api/workspace/migrate'&&req.method==='POST'){
+     const input=await readJson(req);
+     return await lock(async()=>{
+      if(!input||typeof input!=='object'||Array.isArray(input)||!Number.isSafeInteger(input.legacyRevision)||input.legacyRevision<0)throw error(400,'Expected legacyRevision');
+      if(input.legacyRevision!==state.revision)throw workspaceError(409,'Legacy draft changed. Reload migration preview.','revision_conflict',{revision:state.revision});
+      await workspace.ensureMigrated(state);
+      return json(res,200,{...workspace.summary(),migrated:true});
+     });
+    }
+    requireMigrated();
+    if(pathname==='/api/workspace/drafts'&&req.method==='POST'){
+     const input=await readJson(req);
+     return await lock(async()=>json(res,201,await workspace.create(draftFields(input,{create:true}))));
+    }
+    const draftMatch=pathname.match(/^\/api\/workspace\/drafts\/([a-f0-9-]+)(\/(?:history|restore|duplicate))?$/);
+    if(draftMatch){
+     const [,id,action]=draftMatch;
+     if(!action&&req.method==='GET')return await lock(async()=>json(res,200,await workspace.get(id)));
+     if(!action&&req.method==='PUT'){
+      const input=await readJson(req);
+      return await lock(async()=>json(res,200,await workspace.update(id,input)));
+     }
+     if(action==='/history'&&req.method==='GET')return json(res,200,workspace.history(id));
+     if(action==='/restore'&&req.method==='POST'){
+      const input=await readJson(req);
+      return await lock(async()=>json(res,200,await workspace.restore(id,input)));
+     }
+     if(action==='/duplicate'&&req.method==='POST'){
+      const input=await readJson(req);
+      return await lock(async()=>{
+       const source=await workspace.get(id);
+       if(!input||typeof input!=='object'||!Number.isSafeInteger(input.revision))throw error(400,'Expected source revision');
+       if(input.revision!==source.revision)throw workspaceError(409,'Draft changed. Reload before duplicating.','revision_conflict',{revision:source.revision});
+       return json(res,201,await workspace.create({...source,name:input.name}));
+      });
+     }
+    }
+    throw error(404,'Unknown workspace preview endpoint');
    }
    const match=pathname.match(/^\/api\/blob\/([a-f0-9]{64})$/);
    if(match){
@@ -100,7 +164,10 @@ const server=http.createServer(async(req,res)=>{
   let target=file;try{if((await fs.stat(target)).isDirectory())target=path.join(target,'index.html');const stat=await fs.stat(target);if(!stat.isFile())throw error(404,'Not found');res.writeHead(200,{'Content-Type':mime[path.extname(target)]||'application/octet-stream','Content-Length':stat.size});if(req.method==='HEAD')return res.end();await pipeline(createReadStream(target),res);}catch(e){if(e.code==='ENOENT')throw error(404,'Not found');throw e;}
  }catch(e){
   const status=e.status||500,requestPath=new URL(req.url,'http://localhost').pathname;
-  if(!res.headersSent&&!res.destroyed)json(res,status,{error:e.status?e.message:'Server save failed; preserve your local export and check server logs'});else if(!res.destroyed)res.destroy();
+  const body={error:e.status?e.message:'Server save failed; preserve your local export and check server logs'};
+  if(e.status&&typeof e.code==='string')body.code=e.code;
+  if(e.status&&Number.isSafeInteger(e.revision))body.revision=e.revision;
+  if(!res.headersSent&&!res.destroyed)json(res,status,body);else if(!res.destroyed)res.destroy();
   if(requestPath.startsWith('/api/')&&(status>=500||req.method==='PUT'||req.method==='POST'))console.error(`[api-error] ${req.method} ${requestPath} HTTP ${status}: ${e.code||e.message||e.name}`);
   else if(!e.status)console.error(`[server-error] ${req.method} ${requestPath}: ${e.code||e.message||e.name}`);
  }

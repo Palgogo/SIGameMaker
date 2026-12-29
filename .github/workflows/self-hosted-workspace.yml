@@ -1,0 +1,44 @@
+name: Self-hosted workspace storage
+on:
+  push:
+    branches: [editor/workspace-storage-preview]
+    paths: ['self-hosted/**', '.github/workflows/self-hosted-workspace.yml']
+  pull_request:
+    branches: [main]
+    paths: ['self-hosted/**', '.github/workflows/self-hosted-workspace.yml']
+permissions:
+  contents: read
+jobs:
+  storage-api:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Legacy and workspace storage regressions
+        working-directory: self-hosted
+        run: |
+          node tests/storage-integration.mjs
+          node tests/workspace-integration.mjs
+      - name: Compose isolated preview
+        working-directory: self-hosted
+        run: |
+          docker compose config --quiet
+          mkdir -p data
+          export HOST_UID="$(id -u)" HOST_GID="$(id -g)"
+          docker compose up -d --build
+          curl --retry 20 --retry-connrefused --retry-delay 1 -fsS -H 'X-Quiz-Workspace: 1' http://127.0.0.1:4173/api/state
+          test "$(curl -s -o /dev/null -w '%{http_code}' -H 'X-Quiz-Workspace: 1' http://127.0.0.1:4173/api/workspace)" = 404
+          docker compose down
+          printf 'services:\n  editor:\n    environment:\n      WORKSPACE_PREVIEW: "1"\n' > /tmp/compose-workspace.yml
+          docker compose -f compose.yaml -f /tmp/compose-workspace.yml up -d --build
+          curl --retry 20 --retry-connrefused --retry-delay 1 -fsS -H 'X-Quiz-Workspace: 1' http://127.0.0.1:4173/api/workspace
+          curl -fsS -H 'X-Quiz-Workspace: 1' -H 'Content-Type: application/json' -d '{"legacyRevision":0}' http://127.0.0.1:4173/api/workspace/migrate
+          docker compose -f compose.yaml -f /tmp/compose-workspace.yml restart
+          curl --retry 20 --retry-connrefused --retry-delay 1 -fsS -H 'X-Quiz-Workspace: 1' http://127.0.0.1:4173/api/workspace
+          test "$(curl -s -o /dev/null -w '%{http_code}' -H 'X-Quiz-Workspace: 1' -H 'Content-Type: application/json' -X PUT -d '{"revision":0,"current":null,"media":[],"merge":null}' http://127.0.0.1:4173/api/state)" = 409
+      - name: Stop temporary Compose stack
+        if: always()
+        working-directory: self-hosted
+        run: docker compose down --remove-orphans
