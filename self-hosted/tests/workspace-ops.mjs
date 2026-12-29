@@ -278,3 +278,23 @@ test('empty standard/interlude rounds insert before final, IDs stable, deletion 
  const final=plan(docs,[{op:'deleteRound',roundId:'target-final'},{op:'createRound',name:'New final',type:'final'}]);
  assert.equal(final.current.rounds.at(-1).type,'final');assert.deepEqual(final.current.rounds.at(-1).themes,[]);
 });
+
+test('insert visible answer explanation preserves right answer, private metadata, and existing steps',async()=>{
+ const docs=fixture(),before=structuredClone(docs),q=pick(docs.target.current).questions[0];
+ Object.assign(q,{info:{authors:['Author'],sources:['Source'],comments:'General'},source:'Source',comment:'Host only'});
+ const original=structuredClone(q),op={op:'insertRevealText',questionId:q.id,value:'Visible explanation',duration:5,afterStepId:'target-q-answer'};
+ const result=plan(docs,[op]),edited=pick(result.current).questions[0];
+ assert.deepEqual(result,plan(docs,[op]));
+ assert.equal(edited.revealMode,'custom');assert.deepEqual(edited.steps.slice(0,-1),original.steps);
+ assert.equal(edited.steps.at(-1).id,result.changes[0].stepId);assert.equal(edited.steps.at(-1).value,'Visible explanation');
+ for(const field of ['answer','comment','source','info'])assert.deepEqual(edited[field],original[field]);
+ assert.deepEqual(q,original);
+ expectError(()=>plan(docs,[{...op,afterStepId:'target-q-text'}]),'invalid_field');
+ expectError(()=>plan(docs,[{...op,value:' '}]),'invalid_field');
+ expectError(()=>plan(docs,[{...op,duration:36000}]),'invalid_field');
+ expectError(()=>plan(docs,[{...op,afterStepId:'wrong'}]),'not_found');
+ q.customRevealSteps=[{id:'dormant-text',type:'text',value:'Dormant',duration:0,wait:true}];q.revealMode='standard';
+ expectError(()=>plan(docs,[op]),'incompatible_reveal');
+ const restored=pick(plan(docs,[{...op,restoreDormant:true}]).current).questions[0];
+ assert.equal(restored.steps.at(-1).id,'dormant-text');assert.equal(restored.steps.at(-2).value,'Visible explanation');
+});
