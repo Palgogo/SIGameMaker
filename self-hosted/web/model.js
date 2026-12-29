@@ -39,7 +39,7 @@ export const step=(type='text',value='')=>({id:uid(),type:type==='replic'?'text'
 export const question=(price=100,text='',answer='')=>({id:uid(),type:'simple',price,answer,alternatives:'',wrong:'',comment:'',source:'',steps:[step('text',text),step('answer')]});
 export const theme=(name='Новая тема',base=100)=>({id:uid(),name,questions:Array.from({length:5},(_,i)=>question((i+1)*base))});
 export function roundOrderError(rounds){const finals=rounds.filter(r=>r.type==='final');return finals.length>1?'Оставьте один финальный раунд':finals.length&&rounds.at(-1)!==finals[0]?'Финал должен быть последним раундом':'';}
-export function usedMediaIds(packs){return new Set(packs.filter(Boolean).flatMap(p=>questions(p).flatMap(q=>[...q.steps,...(q.customRevealSteps||[])].map(s=>s.mediaId).filter(Boolean))));}
+export function usedMediaIds(packs){return new Set(packs.filter(Boolean).flatMap(p=>[p.siqMetadata?.logoMedia?.mediaId,...(p.siqMetadata?.extraMedia||[]).map(s=>s.mediaId),...questions(p).flatMap(q=>[...q.steps,...(q.customRevealSteps||[])].map(s=>s.mediaId))].filter(Boolean)));}
 export const questions=p=>p.rounds.flatMap(r=>r.themes.flatMap(t=>t.questions));
 export function initial(demo=true){const p={id:uid(),name:demo?'Хороший вечер':'Новый пак',author:'',description:'',difficulty:5,language:'ru-RU',rounds:[{id:uid(),name:'Первый раунд',type:'standard',themes:[]}]};if(!demo){p.rounds[0].themes=[theme()];return p;}const samples=[['Вокруг света',[
 ['В какой стране находится город Киото, который больше тысячи лет был столицей государства?','Япония'],['Какой океан самый большой на Земле?','Тихий океан'],['Как называется столица Исландии?','Рейкьявик'],['В какой стране находится древний город Петра?','Иордания'],['Какой пролив разделяет Европу и Африку?','Гибралтарский пролив']]],
@@ -266,4 +266,28 @@ export function updateAnswerEntries(value,{text='',index=null,after=null,remove=
   else{if(after!==null&&(!Number.isInteger(after)||after<0||after>=entries.length))throw Error('Ответ больше не существует');entries.splice(after===null?entries.length:after+1,0,clean);}
  }
  return entries.join('\n');
+}
+
+// Imported answers retain their original cardinality and whitespace. The legacy
+// newline fields remain as a projection for existing drafts and integrations.
+export function questionAnswerEntries(q,field){
+ const raw=q.siqAnswerLists?.[field];
+ return Array.isArray(raw)&&raw.join('\n')===q[field]?raw.slice():answerEntries(q[field]);
+}
+export function questionAnswerEdit(q,field,{text='',index=null,after=null,remove=false}={}){
+ const entries=questionAnswerEntries(q,field);
+ if(index!==null&&(!Number.isInteger(index)||index<0||index>=entries.length))throw Error('Ответ больше не существует');
+ if(remove){if(index===null)throw Error('Выберите ответ');entries.splice(index,1);}
+ else{
+  // Preserve unchanged imported text, including whitespace and multiline answers.
+  if(index!==null&&text===entries[index])return entries;
+  const clean=String(text);if(!clean.trim())throw Error('Введите один ответ');
+  if(index!==null)entries[index]=clean;
+  else{if(after!==null&&(!Number.isInteger(after)||after<0||after>=entries.length))throw Error('Ответ больше не существует');entries.splice(after===null?entries.length:after+1,0,clean);}
+ }
+ return entries;
+}
+export function setQuestionAnswerEntries(q,field,entries){
+ q.siqAnswerLists={...q.siqAnswerLists,[field]:entries.slice()};
+ q[field]=entries.join('\n');
 }

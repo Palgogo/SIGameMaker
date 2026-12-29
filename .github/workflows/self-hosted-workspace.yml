@@ -1,0 +1,70 @@
+name: Self-hosted workspace storage
+on:
+  push:
+    branches: [main, editor/workspace-storage-preview, editor/original-archive-preview, compat/integration-preview, compat/live-workspace-backend, compat/live-board-integration, compat/media-upload-preview, compat/round-management-preview, compat/workspace-reveal-text, compat/linux-release-reveal, compat/linux-release-media-reuse, compat/first-stable-release]
+    paths: ['self-hosted/**', '.github/workflows/self-hosted-workspace.yml']
+  pull_request:
+    branches: [main, editor/workspace-storage-preview, compat/integration-preview, compat/fast-pack-switch, compat/media-upload-preview, compat/workspace-reveal-text, compat/round-management-preview, compat/linux-release-reveal, compat/linux-release-packaging]
+    paths: ['self-hosted/**', '.github/workflows/self-hosted-workspace.yml']
+permissions:
+  contents: read
+jobs:
+  storage-api:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Ensure neutral fixture encoders
+        run: command -v ffmpeg || (sudo apt-get update && sudo apt-get install -y ffmpeg)
+      - name: Legacy and workspace storage regressions
+        working-directory: self-hosted
+        run: |
+          node tests/storage-integration.mjs
+          node tests/workspace-integration.mjs
+          node tests/original-archive-integration.mjs
+          node --test tests/workspace-ops.mjs
+          node tests/workspace-live-integration.mjs
+          node tests/workspace-media-integration.mjs
+      - name: Compose isolated preview
+        working-directory: self-hosted
+        run: |
+          docker compose config --quiet
+          mkdir -p data
+          export HOST_UID="$(id -u)" HOST_GID="$(id -g)"
+          docker compose up -d --build
+          curl --retry 20 --retry-all-errors --retry-delay 1 -fsS -H 'X-Quiz-Workspace: 1' http://127.0.0.1:4173/api/state
+          test "$(curl -s -o /dev/null -w '%{http_code}' -H 'X-Quiz-Workspace: 1' http://127.0.0.1:4173/api/workspace)" = 404
+          docker compose down
+          printf 'services:\n  editor:\n    environment:\n      WORKSPACE_PREVIEW: "1"\n' > /tmp/compose-workspace.yml
+          docker compose -f compose.yaml -f /tmp/compose-workspace.yml up -d --build
+          curl --retry 20 --retry-all-errors --retry-delay 1 -fsS -H 'X-Quiz-Workspace: 1' http://127.0.0.1:4173/api/workspace
+          curl -fsS -H 'X-Quiz-Workspace: 1' -H 'Content-Type: application/json' -d '{"legacyRevision":0}' http://127.0.0.1:4173/api/workspace/migrate
+          printf 'opaque invalid SIQ fixture' > /tmp/neutral-original.siq
+          HASH="$(sha256sum /tmp/neutral-original.siq | cut -d' ' -f1)"
+          BASE=http://127.0.0.1:4173/api/workspace
+          curl -fsS -H 'X-Quiz-Workspace: 1' -X PUT --data-binary @/tmp/neutral-original.siq "$BASE/originals/$HASH"
+          ATTEMPT="$(curl -fsS -H 'X-Quiz-Workspace: 1' -H 'Content-Type: application/json' -d "{\"sha256\":\"$HASH\",\"filename\":\"neutral-original.siq\"}" "$BASE/import-attempts" | jq -r .id)"
+          curl -fsS -H 'X-Quiz-Workspace: 1' -H 'Content-Type: application/json' -d '{"status":"failed","report":{"code":"invalid_zip"}}' "$BASE/import-attempts/$ATTEMPT/report"
+          DOC="$(curl -fsS -H 'X-Quiz-Workspace: 1' -H 'Content-Type: application/json' -d '{"name":"Neutral","current":{"id":"pack","name":"Neutral","author":"","description":"","difficulty":0,"language":"ru-RU","rounds":[{"id":"round","name":"Round","type":"standard","themes":[{"id":"theme","name":"Theme","questions":[{"id":"question","type":"simple","price":100,"answer":"Answer","alternatives":"","wrong":"","source":"","comment":"","steps":[{"id":"clue","type":"text","value":"Neutral clue","duration":0,"wait":true},{"id":"timer","type":"answer","duration":0,"wait":true}]}]}]}]},"media":[],"merge":null}' "$BASE/drafts" | jq -r .id)"
+          curl -fsS -H 'X-Quiz-Workspace: 1' -H 'Content-Type: application/json' -X PUT -d "{\"session\":\"ci\",\"draftId\":\"$DOC\",\"roundId\":\"round\",\"themeId\":\"theme\",\"questionId\":\"question\"}" "$BASE/context"
+          PLAN='{"revision":1,"operations":[{"op":"setQuestion","questionId":"question","fields":{"answer":"Edited neutral answer"}}],"dryRun":false}'
+          test "$(curl -fsS -H 'X-Quiz-Workspace: 1' -H 'Content-Type: application/json' -d "$PLAN" "$BASE/drafts/$DOC/apply" | jq -r .revision)" = 2
+          curl -fsS -H 'X-Quiz-Workspace: 1' "$BASE/drafts/$DOC/export?revision=2" -o /tmp/live-export.siq
+          unzip -t /tmp/live-export.siq
+          unzip -p /tmp/live-export.siq content.xml | grep -q 'Edited neutral answer'
+          docker compose -f compose.yaml -f /tmp/compose-workspace.yml restart
+          curl --retry 20 --retry-all-errors --retry-delay 1 -fsS -H 'X-Quiz-Workspace: 1' http://127.0.0.1:4173/api/workspace
+          curl -fsS -H 'X-Quiz-Workspace: 1' "$BASE/originals/$HASH" -o /tmp/downloaded-original.siq
+          cmp /tmp/neutral-original.siq /tmp/downloaded-original.siq
+          test "$(curl -fsS -H 'X-Quiz-Workspace: 1' "$BASE/import-attempts/$ATTEMPT" | jq -r .status)" = failed
+          test "$(curl -fsS -H 'X-Quiz-Workspace: 1' "$BASE/drafts/$DOC" | jq -r .revision)" = 2
+          test "$(curl -fsS -H 'X-Quiz-Workspace: 1' "$BASE/context?session=ci" | jq -r .draftId)" = "$DOC"
+          test "$(curl -s -o /dev/null -w '%{http_code}' -H 'X-Quiz-Workspace: 1' -H 'Content-Type: application/json' -X PUT -d '{"revision":0,"current":null,"media":[],"merge":null}' http://127.0.0.1:4173/api/state)" = 409
+      - name: Stop temporary Compose stack
+        if: always()
+        working-directory: self-hosted
+        run: |
+          docker compose logs --no-color || true
+          docker compose down --remove-orphans

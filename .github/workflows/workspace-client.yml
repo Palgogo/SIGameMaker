@@ -1,0 +1,38 @@
+name: Workspace browser client
+on:
+  push:
+    branches: [main, compat/workspace-browser-client, compat/live-board-integration, compat/fast-pack-switch, compat/media-upload-preview, compat/round-management-preview, compat/workspace-reveal-text, compat/linux-release-reveal, compat/linux-release-media-reuse, compat/first-stable-release]
+    paths: ['self-hosted/**', '.github/workflows/workspace-client.yml']
+  pull_request:
+    branches: [main, compat/integration-preview, compat/live-board-integration, compat/fast-pack-switch, compat/media-upload-preview, compat/workspace-reveal-text, compat/round-management-preview, compat/linux-release-reveal, compat/linux-release-packaging]
+    paths: ['self-hosted/web/workspace-client.js', 'self-hosted/tests/workspace-client-*', '.github/workflows/workspace-client.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  browser-client:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Actual server transport regression
+        working-directory: self-hosted
+        run: node tests/workspace-client-integration.mjs
+      - run: pip install 'playwright==1.62.0'
+      - name: Install pinned Chromium for Linux
+        run: |
+          npm install --prefix "$RUNNER_TEMP/maker-client-browser" --no-audit --no-fund @sparticuz/chromium@158.0.1
+          cd "$RUNNER_TEMP/maker-client-browser"
+          CHROME="$(node --input-type=module -e 'import chromium from "@sparticuz/chromium"; console.log(await chromium.executablePath())')"
+          "$CHROME" --version
+          test -x "$CHROME"
+          echo "CHROMIUM_PATH=$CHROME" >> "$GITHUB_ENV"
+      - name: Actual Chromium client import/export and conflicts
+        working-directory: self-hosted
+        run: python tests/workspace-client-browser.py

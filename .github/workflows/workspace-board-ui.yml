@@ -1,0 +1,45 @@
+name: Workspace board preview UI
+on:
+  push:
+    branches: [main, editor/board-workspace-preview, compat/live-board-integration, compat/fast-pack-switch, compat/media-upload-preview, compat/round-management-preview, compat/workspace-reveal-text, compat/linux-release-reveal, compat/linux-release-media-reuse, compat/first-stable-release]
+    paths: ['self-hosted/**', '.github/workflows/workspace-board-ui.yml']
+  pull_request:
+    branches: [main, compat/workspace-browser-client, compat/live-board-integration, compat/fast-pack-switch, compat/media-upload-preview, compat/workspace-reveal-text, compat/round-management-preview, compat/linux-release-reveal, compat/linux-release-packaging]
+    paths: ['self-hosted/**', '.github/workflows/workspace-board-ui.yml']
+permissions:
+  contents: read
+jobs:
+  browser-board:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install 'playwright==1.62.0' 'lxml==6.1.1'
+      - name: Install pinned Chromium for Linux
+        run: |
+          npm install --prefix "$RUNNER_TEMP/siq-browser" --no-audit --no-fund @sparticuz/chromium@158.0.1
+          cd "$RUNNER_TEMP/siq-browser"
+          CHROME="$(node --input-type=module -e 'import chromium from "@sparticuz/chromium"; console.log(await chromium.executablePath())')"
+          "$CHROME" --version
+          test -x "$CHROME"
+          echo "CHROMIUM_PATH=$CHROME" >> "$GITHUB_ENV"
+      - name: Actual workspace board browser test
+        run: |
+          if test -f self-hosted/tests/workspace-live-integration.mjs; then export LIVE_BACKEND=1; fi
+          python self-hosted/tests/workspace-board.e2e.py
+      - name: Bounded cache and actual browser tab performance
+        run: |
+          node self-hosted/tests/workspace-tab-cache.mjs
+          python self-hosted/tests/workspace-tab-performance.py
+      - name: Legacy editor default-mode browser regressions
+        working-directory: self-hosted
+        run: |
+          command -v ffmpeg >/dev/null || (sudo apt-get update && sudo apt-get install -y ffmpeg)
+          node tests/make-fixture.mjs /tmp/nuc-fixture.siq
+          python tests/e2e.py
+          SIQ_V5_XSD=../si-studio/docs/siq_5.xsd python tests/compat-roundtrip.py

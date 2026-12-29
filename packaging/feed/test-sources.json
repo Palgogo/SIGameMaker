@@ -1,0 +1,10 @@
+{
+  "v1": {
+    "sigamemaker": {"commit":"617a147b06d2bb6e283a46497bf9dc45688da337","sequence":9,"run":52518641372,"artifacts":[{"id":18143452367,"sha256":"36d2a3715e7dfd0c03d8f47dbfc849b20bc68a4f58919dd9cbda4eb43249acca"}]},
+    "siq-pack": {"commit":"835a514d6d2c2f82770afcc80acc9ea247f66faf","sequence":11,"run":52519340564,"artifacts":[{"id":18144465686,"sha256":"9c7a598fe486d48390abc13ac314d002d157de773f0058fd0f595774bc47f3a0"},{"id":18144560589,"sha256":"9d457c847e7a0c4e993e48397cffc236bdc9683f2b4c11ff0defe8006ce7b626"}]}
+  },
+  "v2": {
+    "sigamemaker": {"commit":"ec665694e07a100e4796249bd5f374bbc063b30c","sequence":11,"run":52520939165,"artifacts":[{"id":18144791139,"sha256":"15d6244b4d2a8e8d4446dd830b2e51882983f86e23993ff99f40ac112e62391b"}]},
+    "siq-pack": {"commit":"a93a8bbdf4d80381ffcd1396796b76642d68f3a8","sequence":13,"run":52521235727,"artifacts":[{"id":18144403331,"sha256":"67d339d75f591dcc07efc68d1a3b880ba811d413c3f8329fdd53f025a5395f57"},{"id":18145076230,"sha256":"e1a6e129a581a4925d9bff1db5e2b7993bcf384ad66e18754696078f94a34405"}]}
+  }
+}

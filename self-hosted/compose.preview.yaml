@@ -1,0 +1,28 @@
+# Use preview.sh; never substitute the working ./data directory.
+services:
+  editor:
+    build: .
+    restart: "no"
+    user: "${PREVIEW_CONTAINER_UID:?Run preview.sh}:${PREVIEW_CONTAINER_GID:?Run preview.sh}"
+    environment:
+      HOST: 0.0.0.0
+      PORT: 4173
+      DATA_DIR: /data
+      WORKSPACE_PREVIEW: "1"
+    ports:
+      - "127.0.0.1:${PREVIEW_PORT:?Run preview.sh}:4173"
+    volumes:
+      - type: bind
+        source: "${PREVIEW_DATA_DIR:?Run preview.sh}"
+        target: /data
+        bind:
+          create_host_path: false
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+    read_only: true
+    init: true
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4173/api/workspace',{headers:{'X-Quiz-Workspace':'1'}}).then(async r=>{if(!r.ok||typeof (await r.json()).migrated!=='boolean')process.exit(1)}).catch(()=>process.exit(1))"]
+      interval: 5s
+      timeout: 3s
+      retries: 12

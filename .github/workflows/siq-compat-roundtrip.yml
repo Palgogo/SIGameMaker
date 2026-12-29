@@ -1,0 +1,34 @@
+name: SIQ v5 editor compatibility
+on:
+  push:
+    branches: [main, 'compat/**']
+    paths: ['self-hosted/**', '.github/workflows/siq-compat-roundtrip.yml']
+  pull_request:
+    paths: ['self-hosted/**', '.github/workflows/siq-compat-roundtrip.yml']
+permissions:
+  contents: read
+jobs:
+  browser-roundtrip:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Verify vendored schema against pinned upstream revision
+        run: echo '9147675fbadd46ff27b8cc9b8f9475c2996eca33b6e483abf17d023bef420149  si-studio/docs/siq_5.xsd' | sha256sum -c -
+      - run: pip install 'playwright==1.62.0' 'lxml==6.1.1'
+      - name: Install pinned Chromium for Linux
+        run: |
+          npm install --prefix "$RUNNER_TEMP/siq-browser" --no-audit --no-fund @sparticuz/chromium@158.0.1
+          cd "$RUNNER_TEMP/siq-browser"
+          CHROME="$(node --input-type=module -e 'import chromium from "@sparticuz/chromium"; console.log(await chromium.executablePath())')"
+          "$CHROME" --version
+          test -x "$CHROME"
+          echo "CHROMIUM_PATH=$CHROME" >> "$GITHUB_ENV"
+      - run: python self-hosted/tests/compat-roundtrip.py
+        env:
+          SIQ_V5_XSD: si-studio/docs/siq_5.xsd
