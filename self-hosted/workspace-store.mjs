@@ -227,16 +227,18 @@ export class WorkspaceStore {
     #atomic;
     #verifyRefs;
     #verifyOriginal;
+    #verifyMediaInput;
     #manifest = null;
     #poisoned = false;
 
-    constructor({data, atomic, verifyRefs, verifyOriginal=async()=>{}}) {
+    constructor({data, atomic, verifyRefs, verifyOriginal=async()=>{}, verifyMediaInput=async()=>{throw workspaceError(501,'Media upload unavailable','media_unavailable');}}) {
         this.#data = data;
         this.#manifestPath = path.join(data, 'workspace.json');
         this.#docs = path.join(data, 'workspace-drafts');
         this.#atomic = atomic;
         this.#verifyRefs = verifyRefs;
         this.#verifyOriginal = verifyOriginal;
+        this.#verifyMediaInput=verifyMediaInput;
     }
 
     static async open(options) {
@@ -350,9 +352,9 @@ export class WorkspaceStore {
         this.#manifest = manifest;
     }
 
-    async #validate(doc,{verifyOriginalHash=true}={}) {
+    async #validate(doc,{verifyOriginalHash=true,allowMissingBlobs=new Set()}={}) {
         jsonBytes(doc, MAX_DOCUMENT, 'Draft too large');
-        await this.#verifyRefs(doc);
+        await this.#verifyRefs(doc,{allowMissingBlobs});
         if (doc.originalImportId) await this.#verifyOriginal(doc.originalImportId,{verifyHash:verifyOriginalHash});
     }
 
@@ -575,8 +577,16 @@ export class WorkspaceStore {
         // Omitted dryRun is a safe preview. Only explicit false publishes.
         const dryRun = input.dryRun !== false;
         const doc = {id, ...fields, revision: dryRun ? target.revision : this.#nextRevision(target.revision)};
-        await this.#validate(doc,{verifyOriginalHash:false});
+        const mediaUploads=[],allowMissingBlobs=new Set();
+        for(const descriptor of result.mediaInputs??[]){
+            try{
+                const present=await this.#verifyMediaInput(descriptor,{dryRun});
+                if(!present){if(!dryRun)throw workspaceError(409,'Upload required before execute','media_upload_required');allowMissingBlobs.add(descriptor.sha256);}
+                mediaUploads.push({...descriptor,present});
+            }catch(error){if(error.status)error.operationIndex=descriptor.operationIndex;throw error;}
+        }
+        await this.#validate(doc,{verifyOriginalHash:false,allowMissingBlobs});
         if (!dryRun) await this.#commitDoc(doc);
-        return {...doc, changes: result.changes ?? [], dryRun};
+        return {...doc, changes: result.changes ?? [], dryRun,...(mediaUploads.length?{mediaUploads}:{})};
     }
 }

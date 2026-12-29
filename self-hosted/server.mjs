@@ -9,6 +9,7 @@ import {pipeline} from 'node:stream/promises';
 import {WorkspaceStore,draftFields,workspaceError} from './workspace-store.mjs';
 import {OriginalArchiveStore,MAX_IMPORT_JSON} from './original-archive-store.mjs';
 import {applyWorkspaceOperations} from './workspace-ops.mjs';
+import {matchesMediaSignature} from './workspace-media.mjs';
 import {exportSIQ} from './web/siq.js';
 import {issues} from './web/model.js';
 
@@ -38,7 +39,7 @@ async function readJson(req,limit=MAX_STATE){
  let size=0,chunks=[];for await(const chunk of req){size+=chunk.length;if(size>limit)throw error(413,'Request JSON too large');chunks.push(chunk);}
  try{return JSON.parse(Buffer.concat(chunks).toString('utf8'));}catch{throw error(400,'Invalid JSON');}
 }
-async function verifyRefs(input){
+async function verifyRefs(input,{allowMissingBlobs=new Set()}={}){
  const refs=new Set();let nodes=0;
  function visit(v,depth=0){
   if(++nodes>1_000_000||depth>100)throw error(400,'Draft exceeds nesting limit');
@@ -51,7 +52,7 @@ async function verifyRefs(input){
   for(const x of Object.values(v))visit(x,depth+1);
  }
  visit(input);
- const all=[...refs];
+ const all=[...refs].filter(ref=>!allowMissingBlobs.has(ref));
  for(let offset=0;offset<all.length;offset+=64){
   const present=await Promise.all(all.slice(offset,offset+64).map(async ref=>{
    try{return (await fs.lstat(path.join(blobs,ref))).isFile();}catch(e){if(e.code==='ENOENT')return false;throw e;}
@@ -64,7 +65,7 @@ async function verifyRefs(input){
 const originals=new OriginalArchiveStore(data);
 let archiveSerial=Promise.resolve();
 const archiveLock=fn=>{const task=archiveSerial.then(fn);archiveSerial=task.catch(()=>{});return task;};
-const workspace=await WorkspaceStore.open({data,atomic,verifyRefs,verifyOriginal:(id,opts)=>originals.verifyAccepted(id,opts)});
+const workspace=await WorkspaceStore.open({data,atomic,verifyRefs,verifyOriginal:(id,opts)=>originals.verifyAccepted(id,opts),verifyMediaInput});
 const workspacePreview=process.env.WORKSPACE_PREVIEW==='1';
 function requireWorkspace(){
  if(!workspacePreview)throw workspaceError(404,'Workspace preview is disabled','workspace_disabled');
@@ -83,6 +84,23 @@ async function verifyMediaBlob(key,{allowMissing=false}={}){
  for await(const chunk of createReadStream(file)){bytes+=chunk.length;if(bytes>MAX_BLOB)throw workspaceError(409,'Media blob changed','media_corrupt');digest.update(chunk);}
  if(bytes!==stat.size||digest.digest('hex')!==key)throw workspaceError(409,'Media checksum mismatch','media_corrupt');
  return {file,size:bytes};
+}
+// A dry-run may reference local data not uploaded yet. It remains
+// advisory until the exact SHA/size/container is verified at execute.
+async function verifyMediaInput(descriptor,{dryRun=false}={}){
+ const blob=await verifyMediaBlob(descriptor.sha256,{allowMissing:true});
+ if(!blob){
+  if(dryRun)return false;
+  throw workspaceError(409,'Upload verified media blob before executing plan','media_upload_required');
+ }
+ if(blob.size!==descriptor.bytes)throw workspaceError(409,'Media byte length does not match descriptor','media_corrupt');
+ const file=await fs.open(blob.file,'r');
+ try{
+  const header=Buffer.alloc(Math.min(blob.size,65536));
+  const {bytesRead}=await file.read(header,0,header.length,0);
+  if(!matchesMediaSignature(descriptor,header.subarray(0,bytesRead)))throw workspaceError(400,'Media signature does not match the declared format','media_format_mismatch');
+ }finally{await file.close();}
+ return true;
 }
 // Snapshot export uses the actual Maker serializer, with exact revision
 // and verified content-addressed media. Bound concurrent export memory.

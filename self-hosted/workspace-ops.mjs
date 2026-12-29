@@ -5,6 +5,7 @@ import {isDeepStrictEqual} from 'node:util';
 import {answerFormat,catSettings,catSettingsError,isAnswerInteger,questionType,questionTypes,roundOrderError,selectOption,validQuestionPrice,questionAnswerEntries,setQuestionAnswerEntries,answerEntries} from './web/model.js';
 import {pointAnswerError,pointImage} from './web/point.js';
 import {priceSettings,roundMultiplier} from './web/pricing.js';
+import {editMediaOperation} from './workspace-media.mjs';
 
 const MAX_OPS=128, MAX_TEXT=1024*1024, MAX_ID=256;
 const SHA256=/^[a-f0-9]{64}$/, ROUND_TYPES=['standard','interlude','final'];
@@ -453,6 +454,7 @@ const OP_FIELDS={
   copyTheme:['sourceDraftId','sourceRevision','themeId','targetRoundId'],
   copyRound:['sourceDraftId','sourceRevision','roundId'],
   setPack:['packId','fields'],setTheme:['themeId','fields'],setRound:['roundId','fields'],
+  insertMedia:['questionId','role','media'],replaceMedia:['questionId','stepId','media'],
 };
 /** Return a proposed target doc and private changes, without I/O.
  * @param {{target: object, operations: object[], getDraft: (id:string)=>object|null}} args
@@ -466,13 +468,18 @@ export function applyWorkspaceOperations({target,operations,getDraft}){
   const media=indexMedia(working.media);
   validateReferences(working.current,media);
   const used=new Set([...index.ids,...media.keys()]),allocate=makeAllocator(working,used);
-  const changes=[];
+  const changes=[],mediaInputs=[];
   for(const [operationIndex,operation] of operations.entries()){
     try{
       if(!record(operation)||typeof operation.op!=='string'||!own(OP_FIELDS,operation.op))fail('invalid_operation','Unsupported operation');
-      exactKeys(operation,['op',...OP_FIELDS[operation.op]]);
+      exactKeys(operation,['op',...OP_FIELDS[operation.op]],operation.op==='insertMedia'?['afterStepId','restoreDormant','duration','wait','caption']:operation.op==='replaceMedia'?['role']:[]);
       let change;
-      if(operation.op==='setQuestion')change=patchQuestion(index,operation);
+      if(['insertMedia','replaceMedia'].includes(operation.op)){
+        const {question}=lookup(index.questions,operation.questionId,'question');
+        const result=editMediaOperation({operation,question,doc:working,media,allocate,operationIndex,fail,visitMediaIds});
+        change=result.change;mediaInputs.push({...result.descriptor,operationIndex});
+        index=indexPack(working.current);
+      }else if(operation.op==='setQuestion')change=patchQuestion(index,operation);
       else if(operation.op==='setStep')change=patchStep(index,operation);
       else if(operation.op==='setAnswerDuration')change=patchAnswerDuration(index,operation);
       else if(['setPack','setRound','setTheme'].includes(operation.op))change=patchMetadata(working.current,index,operation);
@@ -487,5 +494,5 @@ export function applyWorkspaceOperations({target,operations,getDraft}){
     }
   }
   validateReferences(working.current,media);
-  return {current:working.current,media:[...media],merge:working.merge,changes};
+  return {current:working.current,media:[...media],merge:working.merge,changes,...(mediaInputs.length?{mediaInputs}:{})};
 }

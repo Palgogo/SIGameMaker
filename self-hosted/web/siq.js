@@ -1,4 +1,5 @@
 import {pointAnswerError,pointValue,readPoint} from './point.js';
+import {mediaMime} from './media-types.js';
 import {revealMode,expandCaptions,captionRecords,restoreCaptions} from './scenario.js';
 import {pricingMetadata,restorePricing} from './pricing.js';
 import {zipSync,unzipSync,strToU8,strFromU8} from './vendor/fflate.js';
@@ -240,7 +241,7 @@ export function importSIQ(bytes,decisions={}){
    const name=legacy?value.replace(/^@/,''):value,path=resolve(`${folder[type]}/${name}`);
    if(!path)throw Error(`Не найден медиафайл «${folder[type]}/${name}» внутри архива.`);
    let displayName=path.replace(/\\/g,'/').split('/').pop();try{displayName=decodeURIComponent(displayName);}catch{}
-   let id=refs.get(path);if(!id){id=uid();refs.set(path,id);const ext=displayName.split('.').pop().toLowerCase();const mime=({png:'image/png',jpg:'image/jpeg',jpeg:'image/jpeg',webp:'image/webp',gif:'image/gif',mp3:'audio/mpeg',wav:'audio/wav',ogg:'audio/ogg',mp4:'video/mp4',webm:'video/webm'})[ext]||`${type}/${ext}`;media.set(id,new Blob([files[path]],{type:mime}));}
+   let id=refs.get(path);if(!id){id=uid();refs.set(path,id);const ext=displayName.split('.').pop().toLowerCase();const mime=mediaMime(type,displayName)||`${type}/${ext}`;media.set(id,new Blob([files[path]],{type:mime}));}
    s.mediaId=id;s.filename=displayName;s.value='';
   }
   return s;

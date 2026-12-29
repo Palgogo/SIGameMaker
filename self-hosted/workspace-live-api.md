@@ -36,3 +36,57 @@ Matching round types required for question/theme copies; final rules and interlu
 ## Recovery and export
 
 Existing GET history/revisions and POST restore retain exact revisions/provenance; restore requires explicit dryRun and creates a new revision on execution. `GET /api/workspace/drafts/:id/export?revision=N` requires the exact current revision, checks snapshot media SHA-256 sizes and editor readiness, returns an attachment of actual Maker SIQ bytes. Stale revision rejects 409. It never writes; export is serialized to bound memory and subject to existing 250 MiB archive limit. Invalid pack, missing/corrupt media or another in-progress export return an explicit error. This validates export readiness, not actual game playback or physical NUC behavior.
+
+## Local media insertion and replacement
+
+Optional workspace operations (preview by default):
+
+```json
+{"revision":7,"dryRun":true,"operations":[
+ {"op":"insertMedia","questionId":"q","role":"question","media":{"sha256":"<lowercase-sha256>","bytes":1234,"filename":"clue.avif","kind":"image"},"duration":2,"caption":"Neutral caption"},
+ {"op":"replaceMedia","questionId":"q","stepId":"existing-video-step","role":"answer","media":{"sha256":"<lowercase-sha256>","bytes":5678,"filename":"reveal.webm","kind":"video"}}
+]}
+```
+
+Media descriptor is exact SHA-256, byte length, safe basename and declared
+image/audio/video kind. Max 100 MiB per local file, matching the editor.
+Dry-run can preview missing blobs without writing anything; response includes
+`mediaUploads` with parsed descriptor/MIME, operation index and `present`.
+A missing source is advisory until uploaded and validated. Upload exact bytes
+via existing `PUT /api/blob/:sha256`, then execute the same pinned revision
+with explicit `dryRun:false`. Existing blobs are verified, not overwritten.
+Every execute rechecks byte length, SHA and container signature for referenced
+new media, rejects corrupt/missing/mismatched bytes and commits precisely one
+target revision. A stale/conflicting apply after upload can leave an immutable,
+unreferenced verified blob; it remains available for safe reuse and older
+revisions, no automatic garbage collection yet. Do not retry apply blindly.
+
+Insert requires question/answer role and exactly one answer marker, appends
+inside role by default; optional `afterStepId` selects position. Answer
+insertion explicitly enables custom reveal, but dormant reveal content requires
+`restoreDormant:true` to restore it first. Optional duration 0–35999, boolean
+wait and image-only caption. In a point question insertion defaults immediately
+before the existing point-target image, to preserve its semantics; incompatible
+anchor is rejected. Replace requires an existing active same-kind media step,
+retains its step ID, timing, placement and caption; optional role verifies
+location. Text/answer marker replacement and point-target image replacement
+are rejected rather than silently erasing content or coordinates. Prior
+media descriptors remain in history and shared storage; undo restores old
+references. No URL fetch, media execution, transcoding or codec conversion.
+
+The declared container mapping follows common SIQ importer/media types:
+PNG, JPEG, WebP, GIF, AVIF, BMP, ICO, TIFF, HEIC/HEIF (image);
+MP3, WAV/WAVE, OGG/OGA/Opus, FLAC, AAC, M4A/MP4, WebM/WEBA, AIFF/AIF,
+WMA (audio); MP4/M4V/MOV, WebM, MKV, AVI, OGV/OGG, MPEG/MPG,
+TS/MTS/M2TS, WMV (video). Unknown/active SVG and mismatched headers reject.
+Ambiguous extensions require declared kind. The importer uses the same canonical
+MIME for known extensions (including AVIF and Opus), but existing opaque
+unknown imported media are not converted. Signature checks are not complete
+codec validation. Exact bytes can be stored/exported even if a particular
+browser or installed game cannot decode the codec/profile (AV1/10-bit,
+uncommon formats, etc.).
+
+Neutral regression: `node tests/workspace-media-integration.mjs` (FFmpeg
+with libaom-av1, libopus, libx264 and libvpx-vp9); actual PNG/AVIF, WAV/Opus
+and MP4/WebM in both scenario roles, hash-exact export, atomic replace,
+invalid/stale paths, undo and restart. No private pack or protected recording.
