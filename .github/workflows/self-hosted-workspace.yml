@@ -1,7 +1,7 @@
 name: Self-hosted workspace storage
 on:
   push:
-    branches: [editor/workspace-storage-preview, editor/original-archive-preview]
+    branches: [editor/workspace-storage-preview, editor/original-archive-preview, compat/integration-preview]
     paths: ['self-hosted/**', '.github/workflows/self-hosted-workspace.yml']
   pull_request:
     branches: [main, editor/workspace-storage-preview]
