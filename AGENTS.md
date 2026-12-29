@@ -14,3 +14,5 @@
 # Скилл проекта
 
 Для работы над SI Studio используй `.agents/skills/si-studio-developer/SKILL.md`. Он сохраняет принципы пользовательского пути, редактора, совместимости `.siq`, хранения и подготовки для Cloudflare. Карту файлов и команды смотри в `.agents/skills/si-studio-developer/references/project-map.md`. Актуальные прямые указания пользователя имеют приоритет над сохранёнными решениями.
+
+Для редактирования открытых SIQ-паков через чат и `siq-pack` используй `.agents/skills/siq-pack-editor/SKILL.md`; для изменения самого приложения продолжай использовать `si-studio-developer`.
