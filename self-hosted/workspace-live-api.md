@@ -90,3 +90,18 @@ Neutral regression: `node tests/workspace-media-integration.mjs` (FFmpeg
 with libaom-av1, libopus, libx264 and libvpx-vp9); actual PNG/AVIF, WAV/Opus
 and MP4/WebM in both scenario roles, hash-exact export, atomic replace,
 invalid/stale paths, undo and restart. No private pack or protected recording.
+
+### Empty round lifecycle
+`createRound` takes `name` (nonblank 1–150 characters) and `type`
+(`standard`, `interlude`, or `final`). The new round has no topics/questions.
+It uses editor price defaults; a normal/interlude round is inserted before
+any final. A second final is rejected. Preview and commit produce the same ID
+at the same revision. An empty round is intentionally not a playable SIQ:
+add a theme and question(s) before export.
+`setRound` with `fields.name` renames an existing round.
+`deleteRound` takes `roundId` and reports the removed name, type, position,
+theme/question counts, unique referenced media IDs and blob hashes, and count
+of media IDs unreferenced after deletion. No content-addressed blobs or media
+index entries are deleted; prior revisions remain restorable. The last round
+may be removed as an incomplete draft, just like the editor. All operations
+use the usual pinned draft revision; omitted dryRun means preview.

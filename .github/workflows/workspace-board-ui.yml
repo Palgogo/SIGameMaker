@@ -1,10 +1,10 @@
 name: Workspace board preview UI
 on:
   push:
-    branches: [editor/board-workspace-preview, compat/live-board-integration, compat/fast-pack-switch, compat/media-upload-preview]
+    branches: [editor/board-workspace-preview, compat/live-board-integration, compat/fast-pack-switch, compat/media-upload-preview, compat/round-management-preview]
     paths: ['self-hosted/**', '.github/workflows/workspace-board-ui.yml']
   pull_request:
-    branches: [main, compat/workspace-browser-client, compat/live-board-integration, compat/fast-pack-switch]
+    branches: [main, compat/workspace-browser-client, compat/live-board-integration, compat/fast-pack-switch, compat/media-upload-preview]
     paths: ['self-hosted/**', '.github/workflows/workspace-board-ui.yml']
 permissions:
   contents: read

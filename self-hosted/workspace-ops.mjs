@@ -447,6 +447,34 @@ function patchMetadata(pack,index,operation){
   const after=Object.fromEntries(Object.keys(operation.fields).map(key=>[key,item[key]]));
   return {op:operation.op,[idKey]:item.id,fields:diff(before,after)};
 }
+// Empty rounds are valid editing drafts, not necessarily playable exports.
+// Use the same price defaults and final-last ordering as the graphical editor.
+function manageRound({target,index,media,operation,operationIndex,allocate}){
+  const rounds=target.current.rounds;
+  if(operation.op==='createRound'){
+    requireText(operation.name,'name');
+    if(!operation.name.trim()||operation.name.length>150||/[\x00-\x1f\x7f]/.test(operation.name))fail('invalid_field','Round name must contain 1–150 visible characters');
+    if(!ROUND_TYPES.includes(operation.type))fail('invalid_field','Unsupported round type');
+    if(operation.type==='final'&&rounds.some(r=>r.type==='final'))fail('incompatible_round','Target draft already contains a final round',409);
+    const pricing=priceSettings(target.current);
+    const round={id:allocate(operationIndex,'round',target.id,target.revision,'create'),name:operation.name,type:operation.type,priceMultiplier:pricing.multiplyPrices?null:1,themes:[]};
+    if(round.type==='interlude')round.questionPrice=validQuestionPrice(pricing.basePrice)?pricing.basePrice:100;
+    const final=rounds.findIndex(r=>r.type==='final');
+    const position=final<0?rounds.length:final;
+    rounds.splice(position,0,round);
+    return {op:operation.op,roundId:round.id,name:round.name,type:round.type,position,themes:0,questions:0,media:0,exportReady:false};
+  }
+  const {round}=lookup(index.rounds,operation.roundId,'round');
+  const removedIds=new Set(),remainingIds=new Set();
+  visitMediaIds(round,(_item,id)=>removedIds.add(id));
+  const position=rounds.indexOf(round);
+  rounds.splice(position,1);
+  visitMediaIds(target.current,(_item,id)=>remainingIds.add(id));
+  const hashes=new Set([...removedIds].map(id=>media.get(id).__quizBlob));
+  return {op:operation.op,roundId:round.id,name:round.name,type:round.type,position,
+    themes:round.themes.length,questions:round.themes.reduce((n,t)=>n+t.questions.length,0),
+    media:removedIds.size,uniqueBlobs:hashes.size,unreferencedMedia:[...removedIds].filter(id=>!remainingIds.has(id)).length,blobsDeleted:0};
+}
 const OP_FIELDS={
   setQuestion:['questionId','fields'],setStep:['questionId','stepId','fields'],
   setAnswerDuration:['questionId','duration'],
@@ -455,6 +483,7 @@ const OP_FIELDS={
   copyRound:['sourceDraftId','sourceRevision','roundId'],
   setPack:['packId','fields'],setTheme:['themeId','fields'],setRound:['roundId','fields'],
   insertMedia:['questionId','role','media'],replaceMedia:['questionId','stepId','media'],
+  createRound:['name','type'],deleteRound:['roundId'],
 };
 /** Return a proposed target doc and private changes, without I/O.
  * @param {{target: object, operations: object[], getDraft: (id:string)=>object|null}} args
@@ -478,6 +507,9 @@ export function applyWorkspaceOperations({target,operations,getDraft}){
         const {question}=lookup(index.questions,operation.questionId,'question');
         const result=editMediaOperation({operation,question,doc:working,media,allocate,operationIndex,fail,visitMediaIds});
         change=result.change;mediaInputs.push({...result.descriptor,operationIndex});
+        index=indexPack(working.current);
+      }else if(['createRound','deleteRound'].includes(operation.op)){
+        change=manageRound({target:working,index,media,operation,operationIndex,allocate});
         index=indexPack(working.current);
       }else if(operation.op==='setQuestion')change=patchQuestion(index,operation);
       else if(operation.op==='setStep')change=patchStep(index,operation);

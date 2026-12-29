@@ -257,3 +257,24 @@ test('no-question secret stays distinct and cannot silently erase content or edi
   expectError(()=>plan(docs,[{op:'setQuestion',questionId:q.id,fields:{type:'simple'}}]),'invalid_field');
   expectError(()=>plan(docs,[{op:'setQuestion',questionId:q.id,fields:{cat:{price:{min:100,minimum:100}}}}]),'invalid_field');
 });
+
+test('empty standard/interlude rounds insert before final, IDs stable, deletion preserves media/history inputs',()=>{
+ const docs=fixture(),before=structuredClone(docs);
+ const ops=[{op:'createRound',name:'Empty',type:'standard'},{op:'createRound',name:'Break',type:'interlude'}];
+ const created=plan(docs,ops);
+ assert.deepEqual(created,plan(docs,ops));
+ assert.deepEqual(created.current.rounds.map(r=>r.type),['standard','standard','interlude','final']);
+ const fresh=created.current.rounds[1];
+ assert.deepEqual(fresh.themes,[]);assert.equal(fresh.priceMultiplier,null);
+ assert.equal(created.current.rounds[2].questionPrice,100);
+ assert.equal(created.changes[0].roundId,fresh.id);
+ const copied=plan({...docs,target:{...docs.target,current:created.current,media:created.media}},[copyT('source-t',fresh.id)]);
+ const deleted=plan({...docs,target:{...docs.target,current:copied.current,media:copied.media}},[{op:'deleteRound',roundId:fresh.id}]);
+ assert.equal(deleted.changes[0].themes,1);assert.equal(deleted.changes[0].questions,2);
+ assert.equal(deleted.changes[0].media,2);assert.equal(deleted.changes[0].uniqueBlobs,1);assert.equal(deleted.changes[0].blobsDeleted,0);
+ assert.deepEqual(deleted.media,copied.media);assert.deepEqual(docs,before);
+ expectError(()=>plan(docs,[{op:'createRound',name:'Another final',type:'final'}]),'incompatible_round');
+ expectError(()=>plan(docs,[{op:'createRound',name:' ',type:'standard'}]),'invalid_field');
+ const final=plan(docs,[{op:'deleteRound',roundId:'target-final'},{op:'createRound',name:'New final',type:'final'}]);
+ assert.equal(final.current.rounds.at(-1).type,'final');assert.deepEqual(final.current.rounds.at(-1).themes,[]);
+});
