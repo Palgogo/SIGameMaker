@@ -1,0 +1,50 @@
+name: Arch/Omarchy trust bootstrap
+on:
+  pull_request:
+    branches: [main]
+    paths: ['packaging/feed/arch-bootstrap.sh', 'packaging/feed/test-arch-bootstrap.sh', '.github/workflows/arch-bootstrap.yml']
+  push:
+    branches: [main]
+    paths: ['packaging/feed/arch-bootstrap.sh', 'packaging/feed/test-arch-bootstrap.sh', '.github/workflows/arch-bootstrap.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: bash packaging/feed/test-arch-bootstrap.sh
+      - name: Verify the actual production public key and signed database without sudo
+        run: bash packaging/feed/arch-bootstrap.sh --check
+  native:
+    needs: verify
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Register production feed twice and install both signed packages in disposable Arch
+        run: |
+          docker run --rm --platform linux/amd64 -v "$PWD:/src:ro" \
+            archlinux:latest@sha256:2ae190ae22928877ca9c8c3b6f4843db3462597fea2c376958402e05715f731c \
+            bash -euo pipefail -c '
+              pacman -Syu --noconfirm --needed curl gnupg sudo
+              pacman-key --init
+              pacman-key --populate archlinux
+              useradd -m bootstrap
+              printf "bootstrap ALL=(ALL) NOPASSWD: ALL\n" > /etc/sudoers.d/bootstrap
+              chmod 440 /etc/sudoers.d/bootstrap
+              runuser -u bootstrap -- bash /src/packaging/feed/arch-bootstrap.sh --setup
+              cp /etc/pacman.conf /tmp/config-first
+              runuser -u bootstrap -- bash /src/packaging/feed/arch-bootstrap.sh --setup
+              cmp /tmp/config-first /etc/pacman.conf
+              pacman -Syu --noconfirm --needed palgogo/sigamemaker palgogo/siq-pack
+              pacman -Q sigamemaker siq-pack
+              /usr/bin/siq-pack --version
+              /usr/bin/sigamemaker --version
+            '

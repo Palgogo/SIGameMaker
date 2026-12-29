@@ -73,6 +73,36 @@ Subsequent ordinary `sudo apt update && sudo apt upgrade` sees promoted versions
 
 ### Arch / Omarchy
 
+**Quick start (one-time, no manual fingerprint entry).** The bootstrap script
+is distributed via the project's GitHub source repository, not the package
+host. It pins the documented maintainer primary fingerprint, verifies the
+downloaded public key and signed database before invoking sudo, then registers
+only the Palgogo repository with required trusted signatures. Existing
+conflicting configuration is refused, not overwritten. Review the
+[bootstrap source](arch-bootstrap.sh) first.
+
+From a trusted checkout:
+
+```bash
+bash packaging/feed/arch-bootstrap.sh --install
+```
+
+This explicitly runs the normal full system update on Omarchy (or plain Arch)
+and installs both packages. Use `--setup` to configure the repository without
+updating or installing, or `--check` to verify the public key and database
+without changing the system. Subsequently use the native Omarchy interface:
+
+```bash
+omarchy pkg add sigamemaker siq-pack
+omarchy update
+```
+
+If an Omarchy channel change replaces pacman.conf, rerun `--setup` to restore
+the single include, then run the normal update. Do not fetch a bootstrap script
+from the same host as the package key or bypass signature checks.
+
+#### Manual setup (alternative)
+
 After independently comparing the **entire** primary fingerprint, import and locally certify only that key; pacman trust is system keyring-wide, so do not import a key from an unverified source. Use the exact independently checked `$expected` from the preceding section, not just a short ID. If an existing `palgogo.conf` belongs to a different source, stop and inspect it instead of overwriting it.
 
 ```bash
