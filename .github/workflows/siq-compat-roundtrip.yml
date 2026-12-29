@@ -20,8 +20,15 @@ jobs:
           python-version: '3.12'
       - name: Verify vendored schema against pinned upstream revision
         run: echo '9147675fbadd46ff27b8cc9b8f9475c2996eca33b6e483abf17d023bef420149  si-studio/docs/siq_5.xsd' | sha256sum -c -
-      - run: pip install 'playwright==1.51.0' 'lxml==5.3.2'
-      - run: python -m playwright install --with-deps chromium
+      - run: pip install 'playwright==1.62.0' 'lxml==6.1.1'
+      - name: Install pinned Chromium for Linux
+        run: |
+          npm install --prefix "$RUNNER_TEMP/siq-browser" --no-audit --no-fund @sparticuz/chromium@158.0.1
+          cd "$RUNNER_TEMP/siq-browser"
+          CHROME="$(node --input-type=module -e 'import chromium from "@sparticuz/chromium"; console.log(await chromium.executablePath())')"
+          "$CHROME" --version
+          test -x "$CHROME"
+          echo "CHROMIUM_PATH=$CHROME" >> "$GITHUB_ENV"
       - run: python self-hosted/tests/compat-roundtrip.py
         env:
           SIQ_V5_XSD: si-studio/docs/siq_5.xsd
