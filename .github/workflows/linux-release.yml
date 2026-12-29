@@ -33,10 +33,11 @@ jobs:
       - name: Exact source and release version
         env:
           REF: ${{ github.ref }}
+          EVENT: ${{ github.event_name }}
           INPUT_SEQUENCE: ${{ inputs.sequence }}
         run: |
           set -euo pipefail
-          if [[ "$REF" == refs/tags/* ]]; then
+          if [[ "$EVENT" == push && "$REF" == refs/tags/* ]]; then
             TAG="${REF#refs/tags/}"
             [[ "$TAG" =~ ^v[0-9]{4}\.[0-9]{2}\.[0-9]{2}\.[1-9][0-9]{0,8}$ ]]
             test "$(git rev-parse "refs/tags/$TAG^{commit}")" = "$(git rev-parse HEAD)"
@@ -124,7 +125,7 @@ jobs:
           path: dist-release/*
           if-no-files-found: error
   draft-release:
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     needs: package
     runs-on: ubuntu-24.04
     permissions:
