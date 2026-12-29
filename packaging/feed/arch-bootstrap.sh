@@ -39,14 +39,16 @@ actual=$(gpg --no-options --homedir "$work/gpg" --no-autostart --batch --show-ke
 gpg --no-options --homedir "$work/gpg" --no-autostart --batch --dearmor --output "$work/public.gpg" "$work/key.asc"
 fetch arch/x86_64/palgogo.db "$work/palgogo.db"
 fetch arch/x86_64/palgogo.db.sig "$work/palgogo.db.sig"
-gpg --no-options --homedir "$work/gpg" --no-autostart --batch --no-default-keyring \
-  --keyring "$work/public.gpg" --no-auto-key-retrieve --verify "$work/palgogo.db.sig" "$work/palgogo.db" \
-  || die 'The package database signature could not be verified using the pinned key.'
+if ! gpg --no-options --homedir "$work/gpg" --no-autostart --batch --no-default-keyring \
+  --keyring "$work/public.gpg" --no-auto-key-retrieve --verify "$work/palgogo.db.sig" "$work/palgogo.db" >"$work/verify.log" 2>&1; then
+  cat "$work/verify.log" >&2
+  die 'The package database signature could not be verified using the pinned key.'
+fi
 printf 'Verified the pinned Palgogo repository key and signed package database.\n'
 if [[ "$mode" == --check ]]; then exit 0; fi
 [[ "$(uname -m)" == x86_64 ]] || die 'The current feed supports x86_64 Arch/Omarchy only.'
 [[ $EUID -ne 0 ]] || die 'Run as your normal user, not with sudo; this helper requests sudo only for system changes.'
-need pacman; need pacman-key; need pacman-conf; need sudo; need cmp; need grep
+need pacman; need pacman-key; need pacman-conf; need sudo; need sha256sum; need grep
 cat >"$work/palgogo.conf" <<'CONF'
 [palgogo]
 SigLevel = Required DatabaseRequired TrustedOnly
@@ -68,7 +70,8 @@ check_repo() {
 # Inspect an existing configuration before making any change. Never replace arbitrary files.
 pacman-conf --repo-list >/dev/null
 if [[ -e "$include" || -L "$include" ]]; then
-  [[ -f "$include" && ! -L "$include" ]] && cmp -s "$work/palgogo.conf" "$include" \
+  [[ -f "$include" && ! -L "$include" ]] &&
+    [[ "$(sha256sum "$work/palgogo.conf" | awk '{print $1}')" == "$(sha256sum "$include" | awk '{print $1}')" ]] \
     || die "Existing $include differs; inspect it first."
 fi
 if has_repo; then check_repo; fi
