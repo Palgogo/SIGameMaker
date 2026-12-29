@@ -1,0 +1,149 @@
+name: Linux native packages (CD)
+on:
+  push:
+    branches: [compat/linux-release-packaging]
+    tags: ['v20*']
+    paths: ['packaging/linux/**', 'self-hosted/**', 'CHANGELOG.md', '.github/workflows/linux-release.yml']
+  pull_request:
+    branches: [compat/round-management-preview]
+    paths: ['packaging/linux/**', 'CHANGELOG.md', '.github/workflows/linux-release.yml']
+  workflow_dispatch:
+    inputs:
+      sequence:
+        description: 'Optional positive same-day preview sequence (default: workflow run number)'
+        required: false
+        type: string
+permissions:
+  contents: read
+jobs:
+  package:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Tooling
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends dpkg-dev zstd
+          python3 --version; dpkg-deb --version | head -1; zstd --version
+      - name: Exact source and release version
+        env:
+          REF: ${{ github.ref }}
+          INPUT_SEQUENCE: ${{ inputs.sequence }}
+        run: |
+          set -euo pipefail
+          if [[ "$REF" == refs/tags/* ]]; then
+            TAG="${REF#refs/tags/}"
+            [[ "$TAG" =~ ^v[0-9]{4}\.[0-9]{2}\.[0-9]{2}\.[1-9][0-9]{0,8}$ ]]
+            test "$(git rev-parse "refs/tags/$TAG^{commit}")" = "$(git rev-parse HEAD)"
+            python3 packaging/linux/build.py --tag "$TAG" --output dist-release --cache "$RUNNER_TEMP/node-cache"
+          else
+            N="${INPUT_SEQUENCE:-$GITHUB_RUN_NUMBER}"
+            python3 packaging/linux/build.py --sequence "$N" --output dist-release --cache "$RUNNER_TEMP/node-cache"
+          fi
+          (cd dist-release && sha256sum -c SHA256SUMS)
+      - name: Build repeat and adjacent package version
+        run: |
+          set -euo pipefail
+          N="$(python3 -c 'import json;print(json.load(open("dist-release/PROVENANCE.json"))["sequence"])')"
+          TAG="$(python3 -c 'import json;print(json.load(open("dist-release/PROVENANCE.json"))["tag"] or "")')"
+          if [[ -n "$TAG" ]]; then
+            python3 packaging/linux/build.py --tag "$TAG" --output dist-repeat --cache "$RUNNER_TEMP/node-cache"
+          else
+            python3 packaging/linux/build.py --sequence "$N" --output dist-repeat --cache "$RUNNER_TEMP/node-cache"
+          fi
+          cmp dist-release/SHA256SUMS dist-repeat/SHA256SUMS
+          # Sequence is a package version, not a new source tag. The adjacent
+          # preview intentionally tests same-schema install/upgrade/rollback.
+          # Tag dates may differ from commit dates so sort actual native versions.
+          NEXT=$((N+1))
+          python3 packaging/linux/build.py --sequence "$NEXT" --output dist-adjacent --cache "$RUNNER_TEMP/node-cache"
+      - name: Portable archive smoke
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/portable"
+          tar -xzf dist-release/*.tar.gz -C "$RUNNER_TEMP/portable"
+          BIN="$(find "$RUNNER_TEMP/portable" -path '*/bin/sigamemaker' -print -quit)"
+          export SIGAMEMAKER_TEST_BIN="$BIN"
+          VER="$(python3 -c 'import json;print(json.load(open("dist-release/PROVENANCE.json"))["version"])')"
+          bash packaging/linux/test-native.sh "$RUNNER_TEMP/portable-state" initialize "$VER"
+      - name: Debian installed package lifecycle
+        run: |
+          set -euo pipefail
+          A="$(realpath dist-release/*.deb)"; B="$(realpath dist-adjacent/*.deb)"
+          if dpkg --compare-versions "$(dpkg-deb -f "$A" Version)" gt "$(dpkg-deb -f "$B" Version)"; then T="$A"; A="$B"; B="$T"; fi
+          VA="$(dpkg-deb -f "$A" Version)"; VB="$(dpkg-deb -f "$B" Version)"
+          dpkg --compare-versions "$VA" lt "$VB"
+          VER_A="$(basename "$A" | sed -E 's/^sigamemaker_([0-9.]+)\.[0-9]+\+g([0-9a-f]{7})-1_amd64\.deb$/\1+g\2/')"
+          VER_B="$(basename "$B" | sed -E 's/^sigamemaker_([0-9.]+)\.[0-9]+\+g([0-9a-f]{7})-1_amd64\.deb$/\1+g\2/')"
+          sudo apt-get install -y "$A"
+          test "$(dpkg-query -W -f='${Version}' sigamemaker)" = "$VA"
+          bash packaging/linux/test-native.sh "$RUNNER_TEMP/deb-state" initialize "$VER_A"
+          sudo apt-get install -y "$B"
+          test "$(dpkg-query -W -f='${Version}' sigamemaker)" = "$VB"
+          bash packaging/linux/test-native.sh "$RUNNER_TEMP/deb-state" update "$VER_B"
+          sudo apt-get install -y --allow-downgrades "$A"
+          bash packaging/linux/test-native.sh "$RUNNER_TEMP/deb-state" rollback "$VER_A"
+          sudo apt-get purge -y sigamemaker
+          test ! -x /usr/bin/sigamemaker
+          test -f "$RUNNER_TEMP/deb-state/state/workspace.json"
+      - name: Arch installed package lifecycle (pinned base image)
+        run: |
+          set -euo pipefail
+          docker run --rm --platform linux/amd64 \
+            -v "$PWD/dist-release:/release:ro" -v "$PWD/dist-adjacent:/adjacent:ro" \
+            -v "$PWD/packaging/linux/test-native.sh:/test-native.sh:ro" \
+            archlinux@sha256:9ccca94ec58f71476b79d64470ced56034830c287dc83008586feb05140bc2ba \
+            bash -euo pipefail -c '
+              A="$(echo /release/*.pkg.tar.zst)"; B="$(echo /adjacent/*.pkg.tar.zst)"
+              VA="$(pacman -Qp "$A" | cut -d" " -f2)"; VB="$(pacman -Qp "$B" | cut -d" " -f2)"
+              if [[ $(vercmp "$VA" "$VB") == 1 ]]; then T="$A"; A="$B"; B="$T"; T="$VA"; VA="$VB"; VB="$T"; fi
+              test "$(vercmp "$VA" "$VB")" = -1
+              version(){ sed -E "s/^([0-9.]+)\.[0-9]+\.g([0-9a-f]{7})-1$/\1+g\2/" <<<"$1"; }
+              useradd -m tester
+              pacman -U --noconfirm "$A"
+              test "$(pacman -Q sigamemaker)" = "sigamemaker $VA"
+              runuser -u tester -- bash /test-native.sh /home/tester/state-check initialize "$(version "$VA")"
+              pacman -U --noconfirm "$B"
+              test "$(pacman -Q sigamemaker)" = "sigamemaker $VB"
+              runuser -u tester -- bash /test-native.sh /home/tester/state-check update "$(version "$VB")"
+              pacman -U --noconfirm "$A"
+              runuser -u tester -- bash /test-native.sh /home/tester/state-check rollback "$(version "$VA")"
+              pacman -R --noconfirm sigamemaker
+              test ! -x /usr/bin/sigamemaker
+              test -f /home/tester/state-check/state/workspace.json
+            '
+      - name: Upload exact verified artifacts
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: sigamemaker-native-linux-x86_64
+          path: dist-release/*
+          if-no-files-found: error
+  draft-release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: package
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Download verified artifacts from this exact run
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: sigamemaker-native-linux-x86_64
+          path: verified
+      - name: Create a NEW draft release only (never publish)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          [[ "$TAG" =~ ^v[0-9]{4}\.[0-9]{2}\.[0-9]{2}\.[1-9][0-9]{0,8}$ ]]
+          (cd verified && sha256sum -c SHA256SUMS)
+          python3 -c 'import json,os;assert json.load(open("verified/PROVENANCE.json"))["tag"]==os.environ["TAG"]'
+          if gh release view "$TAG" >/dev/null 2>&1; then echo "Release already exists; refusing overwrite"; exit 1; fi
+          gh release create "$TAG" --verify-tag --draft --title "SIGameMaker $TAG" --notes-file verified/RELEASE-NOTES.md verified/*
