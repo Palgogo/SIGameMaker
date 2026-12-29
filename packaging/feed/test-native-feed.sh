@@ -58,11 +58,18 @@ if [[ $distro == arch ]]; then
   pacman -Syy --noconfirm
   package=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["current"]["siq-pack"]["arch"]["filename"])' "$second/feed-state.json")
   cp "$work/v2/arch/x86_64/$package" "$work/untampered"
-  printf tamper >> "$work/v2/arch/x86_64/$package"
+  # Same-length corruption bypasses transfer size checks and must fail
+  # cryptographic package integrity/signature verification.
+  python3 - "$work/v2/arch/x86_64/$package" <<'PYCODE'
+import sys
+with open(sys.argv[1],'r+b') as f:
+    f.seek(0,2); f.seek(f.tell()//2); b=f.read(1); f.seek(-1,1); f.write(bytes([b[0]^1]))
+PYCODE
   # Remove only this disposable new package cache, never an actual user's cache.
   rm -f "/var/cache/pacman/pkg/$package" "/var/cache/pacman/pkg/$package.sig"
-  if pacman -Sw --noconfirm palgogo/siq-pack >"$work/tamper.log" 2>&1; then cat "$work/tamper.log"; exit 1; fi
-  cat "$work/tamper.log"; grep -Ei 'signature|invalid|corrupt|integrity|unexpected size' "$work/tamper.log"
+  if pacman -S --noconfirm palgogo/siq-pack >"$work/tamper.log" 2>&1; then cat "$work/tamper.log"; exit 1; fi
+  cat "$work/tamper.log"; grep -Ei 'signature|invalid|corrupt|integrity|checksum' "$work/tamper.log"
+  [[ $(installed siq-pack) == "$(version "$first" siq-pack arch_version)" ]]
   mv "$work/untampered" "$work/v2/arch/x86_64/$package"
   rm -f "/var/cache/pacman/pkg/$package" "/var/cache/pacman/pkg/$package.sig"
   pacman -Syu --noconfirm
@@ -76,7 +83,11 @@ else
   apt-get -o APT::Update::Error-Mode=any update
   package=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["current"]["siq-pack"]["deb"]["filename"])' "$second/feed-state.json")
   cp "$work/v2/apt/pool/main/siq-pack/$package" "$work/untampered"
-  printf tamper >> "$work/v2/apt/pool/main/siq-pack/$package"
+  python3 - "$work/v2/apt/pool/main/siq-pack/$package" <<'PYCODE'
+import sys
+with open(sys.argv[1],'r+b') as f:
+    f.seek(0,2); f.seek(f.tell()//2); b=f.read(1); f.seek(-1,1); f.write(bytes([b[0]^1]))
+PYCODE
   mkdir "$work/download";chmod 777 "$work/download"
   if (cd "$work/download"; apt-get download "siq-pack=$(version "$second" siq-pack debian_version)") >"$work/tamper.log" 2>&1; then cat "$work/tamper.log"; exit 1; fi
   cat "$work/tamper.log";grep -Ei 'Hash Sum mismatch|File has unexpected size|Hashes' "$work/tamper.log"
