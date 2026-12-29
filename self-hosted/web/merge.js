@@ -40,7 +40,7 @@ export function createMergeDisclosureMotion({reduceMotion=()=>matchMedia('(prefe
  function stop(){for(const details of [...active.keys()])settle(details);}
  return {toggle,stop};
 }
-export function createMerger({root,onHome,toast}){
+export function createMerger({root,onHome,toast,readDraft=getMergeDraft,writeDraft=saveMergeDraft}){
  let state={sources:[null,null],pack:emptyMergePack(),media:new Map(),stage:0},active,history=[],future=[],busy=false,loaded=false,saveQueue=Promise.resolve(),pending=0,unsaved=false,drag=null,saveTimer,dirty=false,editOwner=null,renderedSources=[],renderedStage=-1,renderedBusy=false,renderedTarget=null,transferOrigin=null,loadingSide=null;
  const panelMotion=createPanelMotion(),motions=new Set(),expandedMetadata=new Set(),disclosureMotion=createMergeDisclosureMotion();
  const reduced=()=>matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -56,7 +56,7 @@ export function createMerger({root,onHome,toast}){
   document.body.append(box);box.showModal();panelMotion.open(box);
  }
  const saveStatus=()=>{const el=root.querySelector('#merge-save-status');if(el)el.textContent=loadingSide!==null?'Читаем '+(loadingSide===0?'первый':'второй')+' пак…':!state.stage&&!pending&&!dirty&&!unsaved?'Исходные паки остаются без изменений':unsaved?'Не сохранено · скачайте .siq':pending||dirty?'Сохраняем сборку…':'Сборка сохранена на NUC';};
- const persistState=()=>{state.media=mergeMedia(state.pack,state.media,[...history,...future].map(entry=>entry.pack));const value=structuredClone(state);pending++;saveStatus();saveQueue=saveQueue.catch(()=>{}).then(()=>saveMergeDraft(value)).then(()=>{unsaved=false;},()=>{unsaved=true;toast('Сборка не сохранена. Скачайте .siq перед закрытием.');}).finally(()=>{pending--;saveStatus();});};
+ const persistState=()=>{state.media=mergeMedia(state.pack,state.media,[...history,...future].map(entry=>entry.pack));const value=structuredClone(state);pending++;saveStatus();saveQueue=saveQueue.catch(()=>{}).then(()=>writeDraft(value)).then(()=>{unsaved=false;},()=>{unsaved=true;toast('Сборка не сохранена. Скачайте .siq перед закрытием.');}).finally(()=>{pending--;saveStatus();});};
  const save=()=>{dirty=true;clearTimeout(saveTimer);saveStatus();saveTimer=setTimeout(()=>{dirty=false;persistState();},300);};
  const flushSave=()=>{clearTimeout(saveTimer);if(dirty){dirty=false;persistState();}return saveQueue;};
  const record=()=>{history.push({pack:structuredClone(state.pack),active});if(history.length>30)history.shift();future=[];};
@@ -143,5 +143,5 @@ export function createMerger({root,onHome,toast}){
  root.addEventListener('dragleave',ev=>{const area=ev.target.closest('.merge-hover');if(area&&!area.contains(ev.relatedTarget))area.classList.remove('merge-hover');});
  root.addEventListener('drop',ev=>{const area=ev.target.closest('[data-drop],.merge-source');if(!area)return;ev.preventDefault();area.classList.remove('merge-hover');if(area.dataset.drop&&drag){copy(drag);drag=null;}else if(area.matches('.merge-source')&&ev.dataTransfer.files.length){if(ev.dataTransfer.files.length!==1){toast('Перетащите один .siq в каждую панель');return;}load(ev.dataTransfer.files[0],Number(area.dataset.side));}});
  window.addEventListener('beforeunload',ev=>{if(pending||dirty||unsaved){ev.preventDefault();ev.returnValue='';}});
- return {async open(){if(!loaded){try{const saved=await getMergeDraft();if(saved){state=saved;questions(state.pack).forEach(restoreQuestionDraft);state.media=mergeMedia(state.pack,state.media);}}catch{toast('Сохранённая сборка недоступна');}loaded=true;}render();move(root.querySelector('.merge-workspace'),[{transform:`translateX(${window.innerWidth}px)`,opacity:0},{transform:'none',opacity:1}]);}};
+ return {async open(){if(!loaded){try{const saved=await readDraft();if(saved){state=saved;questions(state.pack).forEach(restoreQuestionDraft);state.media=mergeMedia(state.pack,state.media);}}catch{toast('Сохранённая сборка недоступна');}loaded=true;}render();move(root.querySelector('.merge-workspace'),[{transform:`translateX(${window.innerWidth}px)`,opacity:0},{transform:'none',opacity:1}]);}};
 }
