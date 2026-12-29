@@ -11,6 +11,11 @@ keyfp=$(gpg --batch --with-colons --show-keys "$first/key.asc" | awk -F: '$1=="f
 useradd -m feeduser; home=$(getent passwd feeduser | cut -d: -f6)
 run() { runuser -u feeduser -- env HOME="$home" XDG_CONFIG_HOME="$home/.config" PATH="$PATH" "$@"; }
 work=$(mktemp -d);chmod 755 "$work"; cp -a "$first" "$work/v1"; cp -a "$second" "$work/v2"; chmod -R a+rX "$work"
+# CI snapshots can be generated within the same HTTP Last-Modified second.
+# Model successive deployments, not identical mtime conditional GETs (304).
+# Changing the fixture file mtimes does not change any signed bytes.
+find "$work/v1" -type f -exec touch -m -d "10 minutes ago" {} +
+find "$work/v2" -type f -exec touch -m {} +
 ln -s "$work/v1" "$work/current"
 python3 -m http.server 8765 --bind 127.0.0.1 --directory "$work/current" >"$work/http.log" 2>&1 &
 server=$!; trap 'kill "$server" 2>/dev/null || true' EXIT
