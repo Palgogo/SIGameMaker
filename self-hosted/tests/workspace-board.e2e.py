@@ -89,6 +89,7 @@ with tempfile.TemporaryDirectory() as value:
                     if focus and focus.get('draftId')==aid and focus.get('questionId')==q(doc('Alpha'),1,1)['id']:break
                     page.wait_for_timeout(100)
                 else:raise AssertionError('selected cells not published through real context API')
+                initial_session=focus['session']
             page.locator('[data-workspace-retain]').uncheck()
             set_file(page,b,'Beta')
             assert len(catalog())==2 and doc('Beta').get('originalImportId') is None
@@ -107,10 +108,18 @@ with tempfile.TemporaryDirectory() as value:
             if os.environ.get('LIVE_BACKEND')=='1':
                 for _ in range(80):
                     focus=api('/api/workspace/context')
-                    if focus and focus.get('draftId')==aid:break
+                    # A reload creates a new editor session. The last
+                    # persisted focus from the previous page can already
+                    # refer to Alpha; do not address that retired session.
+                    if focus and focus.get('session')!=initial_session and focus.get('draftId')==aid and focus.get('questionId')==q(doc('Alpha'),1,1)['id']:break
                     page.wait_for_timeout(100)
-                else:raise AssertionError('no browser session focus')
+                else:raise AssertionError('no new browser session focus after reload')
                 session=focus['session'];beta=doc('Beta');target={'draftId':beta['id'],'roundId':beta['current']['rounds'][1]['id'],'themeId':beta['current']['rounds'][1]['themes'][0]['id'],'questionId':q(beta,1,1)['id']}
+                # Sending focus to the retired session must not redirect
+                # this new browser instance, even though it becomes global.
+                api('/api/workspace/context','PUT',{'session':initial_session,**target})
+                page.wait_for_timeout(1600)
+                expect(page.locator('.studio-pack-name')).to_contain_text('Alpha')
                 api('/api/workspace/context','PUT',{'session':session,**target})
                 expect(page.locator('.studio-pack-name')).to_contain_text('Beta',timeout=20000)
                 expect(page.locator('#correct-answer')).to_have_value('Beta answer 2-2')
