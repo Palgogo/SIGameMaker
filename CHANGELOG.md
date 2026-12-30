@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Workspace API: create empty themes and ordinary text or single-choice questions; replace a full ordered choice list and correct label atomically. Deterministic preview IDs, revision validation, preserved media/scenario, and SIQ 5 browser round-trip tests.
+
 ## 2026.12.30.100 — release candidate
 
 Candidate for the next native release; it is **not published** until the reviewed immutable tag and GitHub release exist. Availability through the signed feed requires separate protected promotion.

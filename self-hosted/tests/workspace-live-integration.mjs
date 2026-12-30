@@ -154,6 +154,47 @@ try{
  const restored=await json(rurl+'/restore','POST',{revision:4,restoreRevision:3,dryRun:false});
  assert.deepEqual(restored.current,filled.current);
  assert.equal((await req(rurl+'/export?revision=5')).status,200);
+ // A newly authored four-option question and conversion of a media-rich
+ // existing text question use the same guarded actual HTTP transaction.
+ const authored=await json(drafts,'POST',{name:'Choices',current:makePack('choices'),media,merge:null},201);
+ const choiceURL=drafts+'/'+authored.id;
+ const options=[{label:'А',text:'Один'},{label:'Б',text:'Два & <два>'},{label:'В',text:'Три = три'},{label:'Г',text:'Четыре'}];
+ const themeOp={op:'createTheme',roundId:'choices-round',name:'New choice theme'};
+ const savedBefore=await readFile(join(data,'workspace.json'));
+ const themePreview=await json(choiceURL+'/apply','POST',{revision:1,operations:[themeOp]});
+ assert.deepEqual(await readFile(join(data,'workspace.json')),savedBefore);
+ const themeCreated=await json(choiceURL+'/apply','POST',{revision:1,dryRun:false,operations:[themeOp]});
+ assert.deepEqual(themeCreated.changes,themePreview.changes);
+ const themeId=themeCreated.changes[0].themeId;
+ const newChoice={op:'createQuestion',themeId,price:200,text:'Which option?',options,correctOption:'Б',comment:'Host note'};
+ const convert={op:'setQuestion',questionId:'choices-q',fields:{options,correctOption:'Г',alternatives:[],wrong:[]}};
+ const pendingBefore=await readFile(join(data,'workspace.json'));
+ await json(choiceURL+'/apply','POST',{revision:2,dryRun:false,operations:[newChoice,{...convert,fields:{...convert.fields,correctOption:'missing'}}]},400);
+ assert.deepEqual(await readFile(join(data,'workspace.json')),pendingBefore,'invalid second operation cannot commit first');
+ const previewChoice=await json(choiceURL+'/apply','POST',{revision:2,operations:[newChoice,convert]});
+ assert.deepEqual(await readFile(join(data,'workspace.json')),pendingBefore);
+ const choiceCommit=await json(choiceURL+'/apply','POST',{revision:2,dryRun:false,operations:[newChoice,convert]});
+ assert.equal(choiceCommit.revision,3);assert.deepEqual(choiceCommit.changes,previewChoice.changes);
+ assert.deepEqual(choiceCommit.current,previewChoice.current);assert.deepEqual(choiceCommit.media,authored.media);
+ const createdChoice=choiceCommit.current.rounds[0].themes[1].questions[0],converted=choiceCommit.current.rounds[0].themes[0].questions[0];
+ assert.equal(createdChoice.id,choiceCommit.changes[0].questionId);assert.equal(createdChoice.correctOption,'Б');assert.equal(createdChoice.answer,options[1].text);
+ assert.equal(converted.correctOption,'Г');assert.equal(converted.answer,options[3].text);assert.deepEqual(converted.steps,authored.current.rounds[0].themes[0].questions[0].steps);
+ const editOptions=[options[2],options[0],{label:'Д',text:'Five'},options[3]];
+ const edit={op:'setQuestion',questionId:createdChoice.id,fields:{options:editOptions,correctOption:'Д'}};
+ await json(choiceURL+'/apply','POST',{revision:2,dryRun:false,operations:[edit]},409);
+ const edited=await json(choiceURL+'/apply','POST',{revision:3,dryRun:false,operations:[edit]});
+ const exportChoices=await req(choiceURL+'/export?revision=4');assert.equal(exportChoices.status,200);
+ const choiceFiles=unzipSync(new Uint8Array(await exportChoices.arrayBuffer()));
+ const choiceXML=strFromU8(choiceFiles['content.xml']);
+ for(const snippet of ['<param name="answerType">select</param>','<param name="answerOptions" type="group">','<right><answer>Г</answer></right>','<right><answer>Д</answer></right>','Host note','Which option?'])
+  assert.ok(choiceXML.includes(snippet),snippet);
+ for(const [name,bytes] of Object.entries(choiceFiles))if(name.startsWith('Images/'))assert.deepEqual(Buffer.from(bytes),png,name);
+ await stop();await start();
+ const reopened=await json(choiceURL);assert.deepEqual(reopened.current,edited.current);assert.equal(reopened.revision,4);
+ assert.deepEqual(reopened.current.rounds[0].themes[1].questions[0].options,editOptions);
+ assert.equal(reopened.current.rounds[0].themes[1].questions[0].answer,'Five');
+ const undoChoice=await json(choiceURL+'/restore','POST',{revision:4,restoreRevision:3,dryRun:false});
+ assert.equal(undoChoice.revision,5);assert.deepEqual(undoChoice.current,choiceCommit.current);
  await stop();await start(false);
  await json(prefix+'/context','GET',undefined,404);
  console.log('PASS: independent live focus/catalog, exact revision atomic apply/preview, rich media/answer/metadata/pricing/provenance copy, source unchanged, actual Maker SIQ read-only export/byte checks, undo/history/context across restart');

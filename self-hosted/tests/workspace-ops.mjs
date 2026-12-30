@@ -2,8 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {applyWorkspaceOperations,WorkspaceOperationError} from '../workspace-ops.mjs';
-import {question,usedMediaIds} from '../web/model.js';
-import {exportSIQ} from '../web/siq.js';
+import {question,usedMediaIds,restoreQuestionDraft,answerFormat,optionError} from '../web/model.js';
+import {exportSIQ,importSIQ} from '../web/siq.js';
+import {FixtureDOMParser} from '../../si-studio/tests/helpers/xml-parser.js';
 import {unzipSync,strFromU8} from '../web/vendor/fflate.js';
 
 const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScL6WQAAAABJRU5ErkJggg==','base64');
@@ -297,4 +298,92 @@ test('insert visible answer explanation preserves right answer, private metadata
  expectError(()=>plan(docs,[op]),'incompatible_reveal');
  const restored=pick(plan(docs,[{...op,restoreDormant:true}]).current).questions[0];
  assert.equal(restored.steps.at(-1).id,'dormant-text');assert.equal(restored.steps.at(-2).value,'Visible explanation');
+});
+
+const choiceOptions=[{label:'А',text:'Первый'},{label:'Б',text:'Второй & <ответ>'},{label:'В',text:'Третий = ответ'},{label:'Г',text:'Четвёртый'}];
+const editChoice=(fields={})=>({op:'setQuestion',questionId:'target-q',fields:{options:choiceOptions,correctOption:'Б',...fields}});
+test('text-to-choice and full ordered edit preserve scenario, free answer and same-label metadata; exact correct answer synchronized',()=>{
+ const docs=fixture(),old=structuredClone(docs.target.current.rounds[0].themes[0].questions[0]),prior=structuredClone(docs);
+ const converted=plan(docs,[editChoice()]),q=pick(converted.current).questions[0];
+ assert.equal(answerFormat(q),'select');assert.equal(optionError(q),'');assert.equal(q.correctOption,'Б');assert.equal(q.answer,choiceOptions[1].text);
+ assert.equal(q.freeAnswer,old.answer);assert.deepEqual(q.steps,old.steps);
+ q.options[1].editorData={keep:'neutral'};
+ const withChoice={...docs,target:{...docs.target,current:converted.current}};
+ const next=[{label:'Г',text:'Четвёртый'},{label:'Б',text:'Changed'},{label:'Д',text:'New choice'},{label:'А',text:'Первый'}];
+ const edited=plan(withChoice,[editChoice({options:next,correctOption:'Б'})]),changed=pick(edited.current).questions[0];
+ assert.deepEqual(changed.options,[next[0],{...next[1],editorData:{keep:'neutral'}},next[2],next[3]]);
+ assert.equal(changed.answer,'Changed');assert.equal(changed.correctOption,'Б');assert.equal(changed.freeAnswer,old.answer);assert.deepEqual(changed.steps,old.steps);
+ restoreQuestionDraft(changed);assert.equal(changed.correctOption,'Б');assert.equal(changed.answer,'Changed');assert.deepEqual(changed.options.map(o=>o.label),['Г','Б','Д','А']);
+ assert.deepEqual(docs,prior);assert.deepEqual(edited.media,prior.target.media);
+ assert.equal(edited.changes[0].fields.some(f=>f.field==='options'),true);
+});
+test('replacement refuses ambiguous choices, wrong selector, destructive conversions and invalid XML text; leaves original unchanged',()=>{
+ const docs=fixture(),before=structuredClone(docs);
+ for(const fields of [
+  {options:[{label:'A',text:'One'}],correctOption:'A'},
+  {options:[{label:'A',text:'One'},{label:'A',text:'Two'}],correctOption:'A'},
+  {options:[{label:'A',text:'Кот'},{label:'B',text:' кот '}],correctOption:'A'},
+  {options:[{label:'A',text:'é'},{label:'B',text:'e\u0301'}],correctOption:'A'},
+  {options:[{label:'A ',text:'One'},{label:'B',text:'Two'}],correctOption:'A '},
+  {options:[{label:'A',text:'One'},{label:'B',text:' '}],correctOption:'A'},
+  {options:[{label:'A',text:'Bad\rtext'},{label:'B',text:'Two'}],correctOption:'A'},
+  {options:[{label:'A',text:'Bad\x00'},{label:'B',text:'Two'}],correctOption:'A'},
+  {options:[{label:'A',text:'Bad\uD800'},{label:'B',text:'Two'}],correctOption:'A'},
+  {options:Array.from({length:101},(_,i)=>({label:String(i),text:'Option '+i})),correctOption:'0'},
+  {options:choiceOptions,correctOption:'missing'}, {options:choiceOptions}, {options:choiceOptions,correctOption:'Б',answer:'Different'},
+  {options:choiceOptions,correctOption:'Б',alternatives:['Different']},
+  {options:[{label:'A',text:'1',unknown:true},{label:'B',text:'2'}],correctOption:'A'}
+ ])expectError(()=>plan(docs,[{op:'setQuestion',questionId:'target-q',fields}]),'invalid_field');
+ assert.deepEqual(docs,before);
+ const existing=pick(docs.target.current).questions[0];
+ existing.alternatives='exact\nline';existing.siqAnswerLists={primaryPresent:true,alternatives:['exact\nline'],wrong:['']};
+ before.target.current=structuredClone(docs.target.current);
+ expectError(()=>plan(docs,[editChoice()]),'invalid_field');assert.deepEqual(docs,before);
+ const cleared=plan(docs,[editChoice({alternatives:[],wrong:[]})]);
+ assert.deepEqual(pick(cleared.current).questions[0].siqAnswerLists.alternatives,[]);
+ assert.deepEqual(pick(cleared.current).questions[0].siqAnswerLists.wrong,[]);
+ existing.answerType='number';
+ expectError(()=>plan(docs,[editChoice({alternatives:[],wrong:[]})]),'invalid_field');
+ existing.answerType='point';
+ expectError(()=>plan(docs,[editChoice({alternatives:[],wrong:[]})]),'invalid_field');
+});
+test('empty theme and atomic choice creation allocate stable ids; plain or select creation follows round rules',async()=>{
+ const docs=fixture(),before=structuredClone(docs);
+ const createTheme={op:'createTheme',roundId:'target-r',name:'New choice theme'};
+ const themePlan=plan(docs,[createTheme]),tid=themePlan.changes[0].themeId;
+ assert.deepEqual(themePlan,plan(docs,[createTheme]));
+ assert.deepEqual(pick(themePlan.current,'target-r',tid).questions,[]);
+ const next={target:{...docs.target,revision:8,current:themePlan.current},source:docs.source};
+ const create={op:'createQuestion',themeId:tid,price:200,text:'Which is correct?',options:choiceOptions,correctOption:'Б',comment:'Host note',source:'Neutral source'};
+ const created=plan(next,[create]),q=pick(created.current,'target-r',tid).questions[0],change=created.changes[0];
+ assert.deepEqual(created,plan(next,[create]));assert.equal(change.questionId,q.id);assert.deepEqual(change.stepIds,q.steps.map(s=>s.id));
+ assert.equal(q.price,200);assert.equal(q.answer,choiceOptions[1].text);assert.deepEqual(q.options,choiceOptions);assert.equal(q.comment,'Host note');assert.equal(q.source,'Neutral source');assert.equal(q.steps[0].value,'Which is correct?');
+ const plain=plan(next,[{op:'createQuestion',themeId:tid,price:100,text:'Clue',answer:'Answer'}]);
+ assert.equal(answerFormat(pick(plain.current,'target-r',tid).questions[0]),'text');
+ for(const bad of [{...create,price:-1},{...create,price:undefined},{...create,text:''},{...create,correctOption:'Missing'},{...create,answer:'No'},{op:'createTheme',roundId:'target-r',name:' '}])
+  expectError(()=>plan(next,[bad]),'invalid_field');
+ const final={op:'createQuestion',themeId:'final-empty',text:'Final?',options:choiceOptions,correctOption:'Б'};
+ const finalMade=plan(docs,[final]);assert.equal(pick(finalMade.current,'target-final','final-empty').questions[0].price,0);
+ expectError(()=>plan(docs,[{...final,price:100}]),'incompatible_round',0,409);
+ expectError(()=>plan(docs,[final,final]),'incompatible_round',1,409);
+ const breakRound=round('break',[theme('break-t',[])],'interlude',{questionPrice:42});
+ const breakDocs=fixture();breakDocs.target.current.rounds.splice(1,0,breakRound);
+ const breakOp={...final,themeId:'break-t'};
+ assert.equal(pick(plan(breakDocs,[breakOp]).current,'break','break-t').questions[0].price,42);
+ expectError(()=>plan(breakDocs,[{...breakOp,price:43}]),'incompatible_round',0,409);
+ assert.deepEqual(docs,before);
+ // Exercise real Maker SIQ 5 writer/reader with a parser over actual XML.
+ globalThis.DOMParser=class extends FixtureDOMParser {
+  parseFromString(xml,kind){
+   const doc=super.parseFromString(xml,kind);
+   const visit=e=>{if(!e)return; e.hasAttribute=name=>e.getAttribute(name)!==null; for(const child of e.children)visit(child);};
+   visit(doc.documentElement);return doc;
+  }
+ };
+ const playable=pack('new',[round('choice',[theme('choice-theme',[q])])]);
+ const bytes=await exportSIQ(playable,new Map()),xml=strFromU8(unzipSync(bytes)['content.xml']);
+ assert.match(xml,/<param name="answerType">select<\/param>/);assert.match(xml,/<right><answer>Б<\/answer><\/right>/);
+ const imported=importSIQ(bytes),roundtripped=imported.pack.rounds[0].themes[0].questions[0];
+ assert.deepEqual(roundtripped.options,choiceOptions);assert.equal(roundtripped.correctOption,'Б');assert.equal(roundtripped.answer,choiceOptions[1].text);
+ assert.equal(roundtripped.comment,'Host note');assert.equal(roundtripped.source,'Neutral source');
 });

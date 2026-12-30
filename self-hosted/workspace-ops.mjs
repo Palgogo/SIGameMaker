@@ -2,7 +2,7 @@
 // persistence and history. This pure helper never mutates any input snapshot.
 import {createHash} from 'node:crypto';
 import {isDeepStrictEqual} from 'node:util';
-import {answerFormat,catSettings,catSettingsError,isAnswerInteger,questionType,questionTypes,roundOrderError,selectOption,validQuestionPrice,questionAnswerEntries,setQuestionAnswerEntries,answerEntries} from './web/model.js';
+import {answerFormat,catSettings,catSettingsError,isAnswerInteger,questionType,questionTypes,roundOrderError,selectOption,setAnswerFormat,invalidOptionLabels,duplicateOptionIndices,optionError,validQuestionPrice,questionAnswerEntries,setQuestionAnswerEntries,answerEntries} from './web/model.js';
 import {pointAnswerError,pointImage} from './web/point.js';
 import {priceSettings,roundMultiplier} from './web/pricing.js';
 import {editMediaOperation} from './workspace-media.mjs';
@@ -265,7 +265,7 @@ function copyEntity({target,operation,operationIndex,getDraft,index,media,alloca
   return {op:operation.op,sourceDraftId:source.doc.id,sourceRevision:source.doc.revision,sourceId:item.id,targetId:copy.id,destinationId:destination,ids,media:mediaChanges,pricing,...(source.doc.originalImportId?{sourceOriginalImportId:source.doc.originalImportId}:{})};
 }
 
-const QUESTION_FIELDS=['type','price','answer','alternatives','wrong','comment','source','cat','correctOption','answerDeviation','pointDeviation','completionMode'];
+const QUESTION_FIELDS=['type','price','answer','alternatives','wrong','comment','source','cat','options','correctOption','answerDeviation','pointDeviation','completionMode'];
 const STEP_FIELDS=['value','duration','wait','placement','caption','point'];
 function patchCat(question,patch){
   fields(patch,['theme','selectionMode','showBeforeTransfer','price']);
@@ -295,6 +295,65 @@ function diff(before,after){
     .map(field=>({field,beforeExists:own(before,field),before:own(before,field)?clone(before[field]):null,
       afterExists:own(after,field),after:own(after,field)?clone(after[field]):null}));
 }
+// Explicit, complete choice replacement. Preserve scenario/media and the
+// previous free answer just as the browser's answer-format switch does.
+// Labels are stable keys, not positions. Keep same-label opaque attributes.
+function replaceOptions(question,patch){
+  const beforeFormat=answerFormat(question);
+  if(!['text','select'].includes(beforeFormat)||questionType(question)==='secretNoQuestion')
+    fail('invalid_field','Choice options require a text or select question with active content');
+  if(own(patch,'answer'))fail('invalid_field','Choose the correct option instead of an independent answer');
+  if(!own(patch,'correctOption')||!validId(patch.correctOption))fail('invalid_field','Option replacement requires one explicit correctOption label');
+  if(!Array.isArray(patch.options)||patch.options.length<2||patch.options.length>100)
+    fail('invalid_field','Provide two to 100 options');
+  let size=0;
+  for(const entry of patch.options){
+    exactKeys(entry,['label','text'],[],'invalid_field');
+    if(!validId(entry.label)||!entry.label.trim()||entry.label!==entry.label.trim()||
+       /[\uFFFE\uFFFF]/u.test(entry.label)||!entry.label.isWellFormed())
+      fail('invalid_field','Each option label must contain visible characters without leading/trailing whitespace or controls');
+    requireChoiceText(entry.text,'Option text');
+    size+=entry.label.length+entry.text.length;
+  }
+  if(size>MAX_TEXT)fail('invalid_field','Combined option length exceeds 1 MiB');
+  if(invalidOptionLabels(patch.options).size||duplicateOptionIndices(patch.options).size)
+    fail('invalid_field','Option labels and answer texts must be distinct');
+  const selected=patch.options.findIndex(o=>o.label===patch.correctOption);
+  if(selected<0)fail('invalid_field','Correct option label is not present');
+  // Apply explicit clearing before switching a text question. Never silently
+  // omit alternate/incorrect answers from SIQ export merely by changing format.
+  if(beforeFormat==='text'){
+    for(const key of ['alternatives','wrong']){
+      if(own(patch,key)){
+        if(!(patch[key]===''||Array.isArray(patch[key])&&patch[key].length===0))
+          fail('invalid_field',key+' must be explicitly empty to convert to select');
+        setQuestionAnswerEntries(question,key,[]);
+      }
+      if(questionAnswerEntries(question,key).length)
+        fail('invalid_field','Clear '+key+' explicitly before converting to select');
+    }
+    setAnswerFormat(question,'select');
+  }
+  const old=question.options;
+  if(!Array.isArray(old)||old.some(o=>!record(o)||typeof o.label!=='string'||typeof o.text!=='string'))
+    fail('invalid_model','Invalid existing select options');
+  question.options=patch.options.map(entry=>{
+    const same=old.filter(o=>o.label===entry.label);
+    // Duplicate existing labels may be repaired, but never arbitrarily inherit
+    // metadata from an ambiguous row; the explicit replacement defines new rows.
+    return {...(same.length===1?clone(same[0]):{}),...entry};
+  });
+  // Explicit labels must survive browser restore; generated modes renumber rows.
+  question.labelMode='custom';
+  selectOption(question,selected);
+  if(optionError(question))fail('invalid_field','Invalid choice question');
+}
+function requireChoiceText(value,name){
+  requireText(value,name);
+  // Reject characters XML export would strip or the XML parser would normalize.
+  if(!value.trim()||/[\x00-\x08\x0B-\x0D\x0E-\x1F\uFFFE\uFFFF]/u.test(value)||!value.isWellFormed())
+    fail('invalid_field',name+' must be nonempty XML-compatible text without carriage returns');
+}
 function patchQuestion(index,operation){
   fields(operation.fields,QUESTION_FIELDS);
   const {round,question}=lookup(index.questions,operation.questionId,'question');
@@ -322,13 +381,15 @@ function patchQuestion(index,operation){
     if(questionType(question)!=='forAll'||!['all','firstCorrect'].includes(patch.completionMode))fail('invalid_field','completionMode requires a forAll question');
     if(patch.completionMode==='all')delete question.completionMode;else question.completionMode=patch.completionMode;
   }
+  if(own(patch,'options'))replaceOptions(question,patch);
   const format=answerFormat(question);
-  if(own(patch,'correctOption')){
+  if(own(patch,'correctOption')&&!own(patch,'options')){
     if(format!=='select'||!Array.isArray(question.options)||!validId(patch.correctOption))fail('invalid_field','correctOption requires an existing select label');
     if(question.options.some(o=>!record(o)||typeof o.label!=='string'||typeof o.text!=='string'))fail('invalid_model','Invalid existing select options');
     const matches=question.options.map((o,i)=>o.label===patch.correctOption?i:-1).filter(i=>i!==-1);
     if(matches.length!==1||!question.options[matches[0]].text.trim())fail('invalid_field','Select label is missing, ambiguous or empty');
     selectOption(question,matches[0]);
+    if(optionError(question))fail('invalid_field','Existing select options are invalid; replace them explicitly');
   }
   if(own(patch,'answer')){
     requireText(patch.answer,'answer');
@@ -508,6 +569,42 @@ function manageRound({target,index,media,operation,operationIndex,allocate}){
     themes:round.themes.length,questions:round.themes.reduce((n,t)=>n+t.questions.length,0),
     media:removedIds.size,uniqueBlobs:hashes.size,unreferencedMedia:[...removedIds].filter(id=>!remainingIds.has(id)).length,blobsDeleted:0};
 }
+function createThemeOrQuestion({target,index,operation,operationIndex,allocate}){
+  const fresh=(kind,original)=>allocate(operationIndex,kind,target.id,target.revision,original);
+  if(operation.op==='createTheme'){
+    const {round}=lookup(index.rounds,operation.roundId,'round');
+    requireText(operation.name,'name');
+    if(!operation.name.trim()||operation.name.length>150||/[\x00-\x1f\x7f\uFFFE\uFFFF]/u.test(operation.name)||!operation.name.isWellFormed())
+      fail('invalid_field','Theme name must contain 1–150 visible characters');
+    const theme={id:fresh('theme','create'),name:operation.name,questions:[]};
+    const position=round.themes.length;
+    round.themes.push(theme);validateRound(round);
+    return {op:operation.op,roundId:round.id,themeId:theme.id,name:theme.name,position,questions:0,exportReady:false};
+  }
+  const {round,theme}=lookup(index.themes,operation.themeId,'theme');
+  if(round.type==='final'&&theme.questions.length!==0)
+    fail('incompatible_round','Final themes may contain only one question',409);
+  const price=own(operation,'price')?operation.price:round.type==='final'?0:round.type==='interlude'?round.questionPrice:undefined;
+  if(!validQuestionPrice(price))fail('invalid_field','Question price must be an integer from 0 to 2147483647');
+  if(round.type==='final'&&price!==0)fail('incompatible_round','Final questions use hidden stakes, not a face value',409);
+  requireChoiceText(operation.text,'Question text');
+  const withOptions=own(operation,'options');
+  if((withOptions&&own(operation,'answer'))||(!withOptions&&own(operation,'correctOption')))
+    fail('invalid_field','Provide either a text answer or options with a correct label');
+  if(!withOptions)requireChoiceText(operation.answer,'Answer');
+  for(const key of ['comment','source'])if(own(operation,key))requireText(operation[key],key);
+  // Match the browser's ordinary question/step defaults; IDs are allocated by
+  // the existing transaction allocator, never by randomUUID during a preview.
+  const textStep={id:fresh('step','clue'),type:'text',value:operation.text,duration:0,wait:true};
+  const answerStep={id:fresh('step','answer'),type:'answer',value:'',duration:0,wait:true};
+  const question={id:fresh('question','create'),type:'simple',price,answer:withOptions?'':operation.answer,
+    alternatives:'',wrong:'',comment:operation.comment??'',source:operation.source??'',steps:[textStep,answerStep]};
+  if(withOptions)replaceOptions(question,operation);
+  validateQuestionContext(question,round);
+  const position=theme.questions.length;theme.questions.push(question);validateRound(round);
+  return {op:operation.op,roundId:round.id,themeId:theme.id,questionId:question.id,position,price,
+    stepIds:[textStep.id,answerStep.id],after:clone(question)};
+}
 const OP_FIELDS={
   setQuestion:['questionId','fields'],setStep:['questionId','stepId','fields'],
   setAnswerDuration:['questionId','duration'],
@@ -517,6 +614,7 @@ const OP_FIELDS={
   setPack:['packId','fields'],setTheme:['themeId','fields'],setRound:['roundId','fields'],
   insertMedia:['questionId','role','media'],replaceMedia:['questionId','stepId','media'],reuseMedia:['questionId','fromStepId','role'],
   createRound:['name','type'],deleteRound:['roundId'],
+  createTheme:['roundId','name'],createQuestion:['themeId','text'],
   insertRevealText:['questionId','value'],
 };
 /** Return a proposed target doc and private changes, without I/O.
@@ -535,7 +633,7 @@ export function applyWorkspaceOperations({target,operations,getDraft}){
   for(const [operationIndex,operation] of operations.entries()){
     try{
       if(!record(operation)||typeof operation.op!=='string'||!own(OP_FIELDS,operation.op))fail('invalid_operation','Unsupported operation');
-      exactKeys(operation,['op',...OP_FIELDS[operation.op]],['insertMedia','reuseMedia'].includes(operation.op)?['afterStepId','restoreDormant','duration','wait','caption']:operation.op==='replaceMedia'?['role']:operation.op==='insertRevealText'?['afterStepId','restoreDormant','duration','wait']:[]);
+      exactKeys(operation,['op',...OP_FIELDS[operation.op]],['insertMedia','reuseMedia'].includes(operation.op)?['afterStepId','restoreDormant','duration','wait','caption']:operation.op==='replaceMedia'?['role']:operation.op==='insertRevealText'?['afterStepId','restoreDormant','duration','wait']:operation.op==='createQuestion'?['price','answer','options','correctOption','comment','source']:[]);
       let change;
       if(['insertMedia','replaceMedia','reuseMedia'].includes(operation.op)){
         const {question}=lookup(index.questions,operation.questionId,'question');
@@ -547,6 +645,9 @@ export function applyWorkspaceOperations({target,operations,getDraft}){
         index=indexPack(working.current);
       }else if(['createRound','deleteRound'].includes(operation.op)){
         change=manageRound({target:working,index,media,operation,operationIndex,allocate});
+        index=indexPack(working.current);
+      }else if(['createTheme','createQuestion'].includes(operation.op)){
+        change=createThemeOrQuestion({target:working,index,operation,operationIndex,allocate});
         index=indexPack(working.current);
       }else if(operation.op==='setQuestion')change=patchQuestion(index,operation);
       else if(operation.op==='setStep')change=patchStep(index,operation);
