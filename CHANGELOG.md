@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Migrate CI actions to pinned Node.js 24 runtime and retain the bundled Node 24.24.0 version.
+- Document the live signed repository and add its verified one-command Arch/Omarchy trust bootstrap (check/setup/install modes).
+- Add English/Russian onboarding, first-pack guide and current workspace roadmap. Align native port 4180, legacy port 4173 and CLI discovery instructions.
+
 ## 2026.12.29.100 — first stable native release
 
 [Published release](https://github.com/Palgogo/SIGameMaker/releases/tag/v2026.12.29.100) (2026-12-29); companion [siq-pack release](https://github.com/Palgogo/SI/releases/tag/siq-pack-v2026.12.29.100).
