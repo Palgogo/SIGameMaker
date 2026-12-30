@@ -98,12 +98,14 @@ The dedicated CD workflow builds on reviewed main/preview branch changes, manual
 be valid and point to the exact checked-out commit. Untagged builds produce
 downloadable Actions artifacts only. An explicit, newly created **reviewed stable tag** in the maintainer's repository
 enables automatic publication of one new stable GitHub Release after all
-package tests. The release job confirms that the remote tag still points to
-the checked-out commit and that the commit is in the reviewed main history.
+package tests. The package gate pins the actual annotated tag object and selected commit.
+The release job rechecks both against the remote and confirms that the commit
+is in the reviewed main history. Lightweight, moved or reannotated tags are
+rejected, even when reannotation keeps the same target commit.
 It validates the exact filenames, SHA-256 manifest and provenance; stages
 a new draft, verifies uploaded asset digests through GitHub's API, rechecks
 tag and version order, then publishes that exact staged release.
-It refuses any existing release (including old drafts), newer stable versions,
+It refuses any existing release (including old drafts), newer canonical tags (even unpublished), newer stable versions,
 forced tag changes or malformed data. It never edits tags or replaces release
 assets. If staging or verification fails, any draft stays unpublished for
 owner inspection; fix the issue and use a new reviewed release tag rather

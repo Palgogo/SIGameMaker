@@ -18,6 +18,8 @@ permissions:
 jobs:
   package:
     runs-on: ubuntu-24.04
+    outputs:
+      tag_object: ${{ steps.source_version.outputs.tag_object }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -33,6 +35,7 @@ jobs:
           python3 packaging/linux/test_build.py
           python3 packaging/linux/test_publish_release.py
       - name: Exact source and release version
+        id: source_version
         env:
           REF: ${{ github.ref }}
           EVENT: ${{ github.event_name }}
@@ -43,6 +46,9 @@ jobs:
             TAG="${REF#refs/tags/}"
             [[ "$TAG" =~ ^v[0-9]{4}\.[0-9]{2}\.[0-9]{2}\.[1-9][0-9]{0,8}$ ]]
             test "$(git rev-parse "refs/tags/$TAG^{commit}")" = "$(git rev-parse HEAD)"
+            tag_object="$(git rev-parse "refs/tags/$TAG")"
+            test "$(git cat-file -t "$tag_object")" = tag
+            printf 'tag_object=%s\n' "$tag_object" >>"$GITHUB_OUTPUT"
             python3 packaging/linux/build.py --tag "$TAG" --output dist-release --cache "$RUNNER_TEMP/node-cache"
           else
             N="${INPUT_SEQUENCE:-$GITHUB_RUN_NUMBER}"
@@ -158,4 +164,5 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
           SOURCE_SHA: ${{ github.sha }}
-        run: python3 packaging/linux/publish-release.py --directory verified --tag "$TAG" --sha "$SOURCE_SHA"
+          TAG_OBJECT: ${{ needs.package.outputs.tag_object }}
+        run: python3 packaging/linux/publish-release.py --directory verified --tag "$TAG" --sha "$SOURCE_SHA" --tag-object "$TAG_OBJECT"

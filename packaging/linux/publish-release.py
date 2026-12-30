@@ -83,15 +83,30 @@ def command(*args):
     return sp.check_output(args, text=True).strip()
 
 
-def check_source(tag, sha):
+def check_source(tag, sha, tag_object):
     # Fresh remote checks, not just the tag from checkout. An annotated tag
     # supplies both an object and its peeled commit.
-    refs = dict(line.split()[::-1] for line in command(
-        "git", "ls-remote", "--tags", "origin", f"refs/tags/{tag}", f"refs/tags/{tag}^{{}}"
-    ).splitlines())
+    if not SHA_RE.fullmatch(tag_object):
+        raise ValueError("invalid pinned tag object SHA")
     ref = f"refs/tags/{tag}"
-    if ref not in refs or refs.get(ref + "^{}", refs[ref]) != sha:
-        raise ValueError("remote tag missing or moved")
+    if (command("git", "rev-parse", ref) != tag_object
+            or command("git", "cat-file", "-t", tag_object) != "tag"
+            or command("git", "rev-parse", ref + "^{commit}") != sha):
+        raise ValueError("expected exact annotated tag from package gate")
+    refs = dict(line.split()[::-1] for line in command(
+        "git", "ls-remote", "--tags", "origin", "refs/tags/v*"
+    ).splitlines())
+    if refs.get(ref) != tag_object or refs.get(ref + "^{}") != sha:
+        raise ValueError("remote annotated tag missing, moved or replaced")
+    for remote in refs:
+        candidate = remote.removeprefix("refs/tags/")
+        if remote.startswith("refs/tags/") and TAG_RE.fullmatch(candidate):
+            try:
+                other = tag_version(candidate)
+            except ValueError:
+                continue  # invalid calendar date is not a canonical release tag
+            if other > tag_version(tag):
+                raise ValueError("newer canonical tag already exists; refusing older publication")
     command("git", "fetch", "--no-tags", "origin", "refs/heads/main")
     command("git", "merge-base", "--is-ancestor", sha, "FETCH_HEAD")
     if command("git", "rev-parse", "HEAD") != sha:
@@ -135,9 +150,9 @@ def verify_remote(release, tag, digest_map, draft):
         raise ValueError("remote release asset digest mismatch")
 
 
-def publish(directory, tag, sha):
+def publish(directory, tag, sha, tag_object):
     local = verify_artifacts(directory, tag, sha)
-    check_source(tag, sha)
+    check_source(tag, sha, tag_object)
     validate_order(tag, releases())
     command("gh", "release", "create", tag, "-R", REPO, "--verify-tag", "--draft",
             "--target", sha, "--title", f"SIGameMaker {tag}", "--notes-file",
@@ -147,7 +162,7 @@ def publish(directory, tag, sha):
     release = exactly_one(tag, before)
     verify_remote(release, tag, local, True)
     validate_order(tag, [r for r in before if r["tag_name"] != tag])
-    check_source(tag, sha)
+    check_source(tag, sha, tag_object)
     # Use the exact staged release ID, not a mutable "latest" selector.
     release_id = release["id"]
     if type(release_id) is not int or release_id <= 0:
@@ -166,8 +181,9 @@ def main():
     parser.add_argument("--directory", type=Path, required=True)
     parser.add_argument("--tag", required=True)
     parser.add_argument("--sha", required=True)
+    parser.add_argument("--tag-object", required=True)
     args = parser.parse_args()
-    publish(args.directory.resolve(), args.tag, args.sha)
+    publish(args.directory.resolve(), args.tag, args.sha, args.tag_object)
 
 
 if __name__ == "__main__":
