@@ -1,91 +1,90 @@
-# SIGameMaker · редактор на своём сервере
+# SIGameMaker
 
-Откройте пакет SIGame в браузере, выберите вопрос на поле и правьте его рядом с ответом. Черновик и медиа сохраняются на вашем компьютере или домашнем сервере. Можно закрыть вкладку и на следующий день продолжить с другого устройства.
+[MIT license](LICENSE) [Releases](https://github.com/Palgogo/SIGameMaker/releases) · [Русский](README.ru.md)
 
-**[Установка и обновление Linux (Arch/Omarchy, Debian/Ubuntu)](packaging/feed/README.md) · [Нативные пакеты и резервные копии](packaging/linux/RELEASE.md) · [Запуск из исходников](self-hosted/README.md) · [История версий](CHANGELOG.md) · [Исходный SIGameMaker](README.upstream.md)**
+**A local, self-hosted editor for SIGame quiz packs (.siq).** Build a game from several packs, edit questions on the game board, preview what players will see, and let an agent help through the Rust CLI. Drafts and media remain on your computer or private server.
 
-## Как выглядит редактирование
+![Two open packs, round tabs, editable game board and audience preview](docs/screenshots/workspace-board.png)
 
-### Вопрос с картинкой
+[See the complete screenshot gallery](docs/demo.md) · [Watch a live CLI theme copy](docs/screenshots/cli-live-copy.gif)
 
-Нажмите на цену слева. В центре можно сразу менять текст, подпись и картинку. Справа видны правильный ответ, допустимые формулировки и комментарий ведущему. Шестерёнка открывает настройки времени показа.
+| Choose your tool | What it does |
+| --- | --- |
+| **SIGameMaker** (this repo) | Edit, assemble and export packs in a browser |
+| [siq-pack CLI](https://github.com/Palgogo/SI/blob/linux/rust/docs/siq-pack-agent.md) | Inspect/validate/compose files offline, or edit the live Maker workspace with an agent |
+| [SIGame for Linux](https://github.com/Palgogo/SI/blob/linux/docs/linux/README.md) | Host an offline game with a second display or projector; separate C# game prerelease |
 
-![Вопрос с флагом Исландии, альтернативным ответом и заметкой ведущему](docs/screenshots/question.png)
+## Quick start on Linux
 
-### Вопрос с вариантами ответа
+The first stable native editor release is [v2026.12.29.100](https://github.com/Palgogo/SIGameMaker/releases/tag/v2026.12.29.100). Editor and CLI packages are available for Linux **x86_64** (Arch/Omarchy, Debian 12+, Ubuntu 24.04+). The editor bundles Node.js 24; you don't need to install Node separately.
 
-Справа можно отредактировать варианты и отметить верный. В центре виден порядок показа, включая то, что увидят игроки после ответа. Для показа по времени есть кнопка «Смотреть».
+### Arch / Omarchy
 
-![Вопрос про океаны с четырьмя вариантами и выбранным ответом](docs/screenshots/options.png)
-
-Оба снимка сделаны в Chrome на демонстрационном паке.
-
-## Установка на Linux
-
-Для x86_64 подготовлены нативные пакеты `sigamemaker` и отдельный
-[`siq-pack` CLI](https://github.com/Palgogo/SI). Системный Node.js
-не потребуется: в пакет редактора входит проверенный Node.js 24.
-
-- [Arch / Omarchy: однократное подключение подписанного репозитория, установка и обновления](packaging/feed/README.md#arch--omarchy).
-- [Debian / Ubuntu: APT с отдельным ключом](packaging/feed/README.md#debian--ubuntu).
-- [Ручная установка пакета, резервная копия, откат](packaging/linux/RELEASE.md).
-- [Релизы SIGameMaker](https://github.com/Palgogo/SIGameMaker/releases) и
-  [релизы siq-pack](https://github.com/Palgogo/SI/releases).
-
-**Репозиторий пакетов включается только после публикации обоих стабильных
-релизов, настройки отдельного безопасного HTTPS-адреса и независимой проверки полного отпечатка ключа.** До этого
-не добавляйте его в системный менеджер пакетов.
-
-После установки редактора:
+Review the [pinned installer source](https://github.com/Palgogo/SIGameMaker/blob/b6665112e105c88c662d4d5712990bac9962ae7c/packaging/feed/arch-bootstrap.sh), then run the one-time setup and installation:
 
 ```bash
-sigamemaker --version
-sigamemaker run
+bash -c 'f=$(mktemp) && curl -fsSLo "$f" https://raw.githubusercontent.com/Palgogo/SIGameMaker/b6665112e105c88c662d4d5712990bac9962ae7c/packaging/feed/arch-bootstrap.sh && bash "$f" --install; r=$?; rm -f -- "$f"; exit "$r"'
 ```
 
-Откройте [127.0.0.1:4180](http://127.0.0.1:4180). Ваши черновики
-хранятся отдельно от программы; обновление и удаление пакета их не стирают.
-Для переноса старого редактора [сделайте остановленную копию данных](packaging/linux/RELEASE.md).
-Программа не публикуется в интернет автоматически.
+The installer verifies the pinned key and repository signature, then performs a **full system update** and installs both packages. Use `--setup` instead of `--install` to register the feed without updating/installing, or `--check` for read-only verification. After setup, update with the normal Omarchy updater (or plain Arch `pacman -Syu`); see [Arch/Omarchy instructions](packaging/feed/README.md#arch--omarchy).
 
-## Запуск из исходников (legacy)
+### Debian / Ubuntu
 
-С установленным Node.js 24 из корня репозитория выполните
+First [verify the production key](packaging/feed/README.md#one-time-client-bootstrap-after-activation), then follow the [signed APT setup](packaging/feed/README.md#debian--ubuntu). See the [installation and rollback instructions](packaging/linux/RELEASE.md) for portable archives and manual packages.
+
+### Open the editor
+
+1. Run as your ordinary user:
+
+   ```bash
+   sigamemaker --version
+   siq-pack --version
+   sigamemaker run
+   ```
+
+2. Open [http://127.0.0.1:4180](http://127.0.0.1:4180). In the initial screen, explicitly enable the workspace (the UI currently uses Russian labels, «Включить рабочее пространство»). Start with a new pack or import an existing .siq.
+
+**Important:** native Maker uses port **4180**; the older source/Docker setup uses **4173**. Do not copy native data into a running legacy service. The [data and deployment guide](docs/getting-started.md#your-data-and-private-access) explains backup, activation and private remote access.
+
+## What you can do
+
+- Open multiple independent saved packs; switch between pack and round tabs, then choose a question on the game board.
+- Preview a question and its reveal; edit text, images, audio, video, alternative answers, timing, price and host comments.
+- Copy themes and rounds across drafts using the CLI; review changes before execution and see them in an open browser workspace.
+- Save optional original SIQ bytes and import diagnostics; review incompatible content before accepting an import.
+- Recover previous saved workspace revisions. Conflicting edits cannot silently overwrite a newer revision.
+
+The [visual guide](docs/demo.md) shows the real question editor, reveal, narrow-screen layout and import review on a redistributable demonstration pack, plus a recorded live CLI copy. See the [first-pack guide](docs/getting-started.md) for the UI, CLI, export and compatibility limits.
+
+## Edit with an agent
+
+With the native editor running and workspace enabled, start with read-only discovery:
 
 ```bash
-cd self-hosted
-HOST=127.0.0.1 node server.mjs
+siq-pack ws --url http://127.0.0.1:4180 list --json
+siq-pack ws agent-help --json
+siq-pack ws schema --json
 ```
 
-Откройте [localhost:4173](http://localhost:4173). Установка npm-зависимостей для этой версии не требуется. Для постоянного запуска на NUC используйте [Docker Compose и приватный доступ](self-hosted/README.md).
+Use [the CLI workspace guide](https://github.com/Palgogo/SI/blob/linux/rust/docs/siq-pack-workspace.md) to select a local profile, preview a change, and execute only the reviewed revision. Keep both the server and pack content private. The workspace API is not an authentication system.
 
-## Что изменено в форке
+## More documentation
 
-- [x] Игровое поле, сценарий и ответ видны рядом. Текст редактируется прямо на карточке.
-- [x] Картинки и подписи видны сразу. Видео, аудио и GIF запускаются вручную.
-- [x] Заполненные заметки и альтернативные ответы раскрываются при выборе вопроса.
-- [x] Сервер хранит черновик, отдельную сборку и до 50 предыдущих версий состояния. Одинаковые медиа хранятся по контрольной сумме.
-- [x] Устаревшая вкладка не может молча перезаписать более свежий черновик.
-- [x] При импорте видны причины отказа. Можно скачать отчёт, пропустить несовместимый блок сведений или применить доступное исправление. Очистка требует подтверждения.
-- [x] Добавлена поддержка обозначений раундов `standart`, `table`, `themeList` и импорта «Кота без вопроса» (`secretNoQuestion`).
-- [x] Редактор блокирует замену черновика полностью пустой копией после очистки.
+| Guide | Purpose |
+| --- | --- |
+| [Getting started](docs/getting-started.md) | Import, edit, export, backup and agent workflow |
+| [Native installation and updates](packaging/feed/README.md) | Signed repository for both editor and CLI |
+| [Native package policy](packaging/linux/RELEASE.md) | Portable/manual packages, backup, rollback and releases |
+| [Self-hosted source/Docker](self-hosted/README.md) | Legacy server, independent workspace activation and development |
+| [Workspace API](self-hosted/workspace-live-api.md) | Revision-safe integration |
+| [Changelog](CHANGELOG.md) · [Roadmap](ROADMAP.md) | Released functions and open work |
 
-## Как собрать игру из других паков
+Compatibility is intentionally partial: successful import or archive validation is not proof every game mechanic or media codec plays. Keep the original, resolve diagnostics and test the exported pack in your game before relying on it.
 
-На главной странице выберите «Объединение паков», откройте два файла и нажмите «Собрать общий пак». Добавьте раунд или выберите подходящий раунд в центре. Раскройте исходный раунд и перенесите тему кнопкой **+** или перетаскиванием. Сборка сохраняется отдельно.
+## Credits and repository structure
 
-В старом режиме запуска из исходников сохраняется один основной черновик. В нативном редакторе включите рабочее пространство явно: несколько независимых паков, вкладки раундов, история и перенос тем через CLI. Исходный архив остаётся у вас; сохранение оригинала на сервере доступно отдельно при импорте. Проверяйте экспорт в игре перед удалением резервной копии.
+This independent fork builds on [KarkaPlay/SIGameMaker](https://github.com/KarkaPlay/SIGameMaker), by Sergey Karpushkin. The self-hosted version derives from [upstream revision 87e468b](https://github.com/KarkaPlay/SIGameMaker/tree/87e468bc920826d1f8d48bb828d2c67115e78d08). The original browser application remains in `si-studio/`; native/self-hosted changes are made in `self-hosted/` and are not automatically copied upstream. The original README is [preserved here](README.upstream.md).
 
-## Что дальше
+SIGame and SIQ format are from [Vladimir Khil's SI project](https://github.com/VladimirKhil/SI). This fork is not an official release of either upstream project.
 
-- [x] Несколько проектов, оригиналы и восстановление версий (в новом рабочем пространстве).
-- [x] Перенос тем и отдельных вопросов прямо в открытый пак через CLI.
-- [ ] Карточки тем, табличное редактирование и массовая загрузка медиа.
-
-[Все задачи, зависимости и критерии приёмки →](ROADMAP.md)
-
-## Структура и авторство
-
-Это независимый форк [KarkaPlay/SIGameMaker](https://github.com/KarkaPlay/SIGameMaker) Сергея Карпушкина. Серверная версия в [self-hosted/](self-hosted/) основана на [ревизии 87e468b](https://github.com/KarkaPlay/SIGameMaker/tree/87e468bc920826d1f8d48bb828d2c67115e78d08). В каталоге [si-studio/](si-studio/) сохранена исходная браузерная версия. Изменения между этими каталогами автоматически не переносятся.
-
-[Лицензия MIT](LICENSE) · [Лицензия fflate](self-hosted/web/vendor/fflate.LICENSE)
+[MIT license](LICENSE) · [fflate license](self-hosted/web/vendor/fflate.LICENSE)

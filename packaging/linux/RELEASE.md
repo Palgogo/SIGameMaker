@@ -1,4 +1,4 @@
-# Linux native editor preview and release policy
+# Linux native editor installation and release policy
 
 This package is the local SIGameMaker workspace, not the SIGame player or the
 Rust `siq-pack` CLI. Release archives are x86_64 Linux (glibc), tested on
@@ -11,7 +11,7 @@ dependencies provide standard shell tools and glibc/C++ runtime.
 
 ## Install / update
 
-For regular signed repository updates, see [first-time Arch/Omarchy and APT setup](../feed/README.md). Use only after the actual production key fingerprint is confirmed and the feed activated. The direct package method below is also available for a reviewed release or a precisely pinned preview artifact.
+For regular signed repository updates, see [first-time Arch/Omarchy and APT setup](../feed/README.md). The production feed is live; follow the documented trust bootstrap before configuring it. The direct package method below is also available for a reviewed release or a precisely pinned preview artifact.
 
 Download the reviewed release or CD artifact and verify `sha256sum -c SHA256SUMS`
 in its directory. Inspect `PROVENANCE.json` for the expected source commit
@@ -124,9 +124,7 @@ older entries. Never label an unreviewed Preview artifact as a shipped release.
 ### Maintainer: publish a reviewed stable release
 
 From an authenticated owner checkout, first fetch the integrated default
-branch and verify its exact reviewed commit and green CI. Choose the next
-same-day sequence (the first planned stable tag is `v2026.12.29.100`; do
-not reuse a tag or choose it on a later UTC date). The following is an owner
+branch and verify its exact reviewed commit and green CI. Choose a release tag for the actual UTC date and next same-day sequence. The first stable tag is [v2026.12.29.100](https://github.com/Palgogo/SIGameMaker/releases/tag/v2026.12.29.100); do not reuse it, and do not choose a tag from an earlier date. The following is an owner
 operation, not an unattended deployment:
 
 ```bash
@@ -164,4 +162,4 @@ Review the complete asset list and provenance, and publish the draft from
 GitHub Releases only after the review. Do not use a preview or TEST-ONLY
 artifact as a stable release. The signed package feed is a separate protected
 promotion after both Maker and CLI stable releases exist; see [feed activation
-and signing](../feed/README.md).
+and signing](../feed/README.md). APT metadata has a 30-day Valid-Until window: refresh the same approved stable feed through the protected promotion workflow before expiration, even if neither package changed. Do not bypass repository expiry or signature checks. This refresh is a maintainer operation, not a user installation step.
