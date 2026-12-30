@@ -31,7 +31,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Feed tooling and validation regressions
@@ -67,11 +67,22 @@ jobs:
             --previous-state "$output/v2/feed-state.json"; then exit 1; fi
           test ! -e "$RUNNER_TEMP/refused"
       - name: Public-key-only test feed evidence (never production)
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: palgogo-signed-feed-TEST-ONLY-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/signed-test/
           if-no-files-found: error
+      - name: Prepare disposable Pages upload fixture (PR only, never deploy)
+        if: github.event_name == 'pull_request'
+        run: |
+          mkdir -p "$RUNNER_TEMP/node24-pages-smoke"
+          printf '<!doctype html><title>CI only</title>\n' > "$RUNNER_TEMP/node24-pages-smoke/index.html"
+      - name: Smoke test updated Pages upload action (PR only)
+        if: github.event_name == 'pull_request'
+        uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
+        with:
+          name: node24-pages-smoke-TEST-ONLY-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/node24-pages-smoke
   native-feed-tests:
     needs: signed-test-feed
     runs-on: ubuntu-24.04
@@ -87,10 +98,10 @@ jobs:
           - distro: arch
             image: archlinux:latest@sha256:2ae190ae22928877ca9c8c3b6f4843db3462597fea2c376958402e05715f731c
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: palgogo-signed-feed-TEST-ONLY-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/signed-test
@@ -123,7 +134,7 @@ jobs:
       contents: read
       pages: read
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - run: |
@@ -154,7 +165,7 @@ jobs:
           python3 packaging/feed/promote.py --maker-tag "$MAKER_TAG" --cli-tag "$CLI_TAG" --fingerprint "$PACKAGE_FEED_FINGERPRINT" --output "$RUNNER_TEMP/site/palgogo"
           printf '<!doctype html><meta charset="utf-8"><title>Palgogo package feed</title><a href="palgogo/">Signed package feed</a>\n' > "$RUNNER_TEMP/site/index.html"
           touch "$RUNNER_TEMP/site/.nojekyll"
-      - uses: actions/upload-pages-artifact@7b1f4a764d45c48632c6b24a0339c27f5614fb0b # v4
+      - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
         with:
           path: ${{ runner.temp }}/site
   deploy-promotion:
@@ -170,5 +181,5 @@ jobs:
       url: ${{ steps.deploy.outputs.page_url }}
     steps:
       # Pages must already be manually enabled by the owner; no setup action here.
-      - uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e # v4
+      - uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
         id: deploy
