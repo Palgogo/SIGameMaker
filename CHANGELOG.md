@@ -1,11 +1,13 @@
 # Changelog
 
-## Unreleased
+## 2026.12.30.100 — release candidate
 
-- Migrate CI actions to pinned Node.js 24 runtime and retain the bundled Node 24.24.0 version.
-- Document the live signed repository and add its verified one-command Arch/Omarchy trust bootstrap (check/setup/install modes).
-- Add English/Russian onboarding, first-pack guide and current workspace roadmap. Align native port 4180, legacy port 4173 and CLI discovery instructions.
-- Capture actual workspace UI screenshots and live CLI theme-copy demonstration with a redistributable demo pack.
+Candidate for the next native release; it is **not published** until the reviewed immutable tag and GitHub release exist. Availability through the signed feed requires separate protected promotion.
+
+- Migrate CI actions to pinned Node.js 24 runtime and retain the bundled Node 24.24.0 version ([#20](https://github.com/Palgogo/SIGameMaker/pull/20)).
+- Document the live signed repository and add its verified one-command Arch/Omarchy trust bootstrap (check/setup/install modes) ([#21](https://github.com/Palgogo/SIGameMaker/pull/21)).
+- Capture actual workspace UI screenshots and the live CLI theme-copy demonstration with newly authored demo packs ([#22](https://github.com/Palgogo/SIGameMaker/pull/22)).
+- Add English/Russian onboarding, first-pack guide and current workspace roadmap. Align native port 4180, legacy port 4173 and CLI discovery instructions ([#23](https://github.com/Palgogo/SIGameMaker/pull/23)).
 
 ## 2026.12.29.100 — first stable native release
 
