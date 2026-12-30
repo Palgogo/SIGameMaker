@@ -3,9 +3,9 @@
 One static project site for both independently versioned native packages:
 `sigamemaker` (editor) and `siq-pack` (Rust CLI). GitHub Releases retain complete release history and portable archives; this feed offers signed native packages for regular APT and pacman updates. Initial platform: x86_64 Debian 12/Ubuntu 24.04 and Arch/Omarchy. No ARM, macOS or Windows certification yet. GitHub Packages' supported registries do not include APT or pacman ([GitHub Packages](https://docs.github.com/en/packages/learn-github-packages/introduction-to-github-packages)); a signed static repository on the existing public Maker project's GitHub Pages works without a custom daemon/domain.
 
-**Activation status:** code and test feed are reviewed, but production Pages and signing key must be configured by the owner after stable releases are published. Do not configure clients until the owner confirms the live URL and complete production primary fingerprint. CI test keys or preview artifacts are never trusted for production.
+**Activation status:** production feed is live at `https://packages.palgogo.com/palgogo` as of 2026-12-29. Initial [production workflow run](https://github.com/Palgogo/SIGameMaker/actions/runs/52593682608) completed; the live feed-state signature, APT Release signature and index hash, Arch database and package signatures, and SHA-256 of all four native packages were independently checked over HTTPS. CI test keys or preview artifacts are never trusted for production.
 
-**Dedicated package host (pending activation):** the old project Pages URL inherits the existing engineering-blog custom domain. The intended independent host is `https://packages.palgogo.com`; maintainers must configure its DNS and Pages custom domain, wait for the HTTPS certificate and verify no redirects before promotion. Do not change the blog or weaken HTTPS. The examples below are not live installation instructions until the package host and production key are confirmed.
+**Dedicated package host:** `https://packages.palgogo.com` is the independent HTTPS host. Do not change the existing blog or weaken HTTPS. Confirm the full primary fingerprint before trusting this repository.
 
 ## One-time client bootstrap after activation
 
@@ -14,8 +14,13 @@ Obtain the **full signing primary fingerprint independently from the maintainer*
 Never trust a fingerprint simply because it is served alongside a key; an attacker
 controlling the site could replace both. Confirm the exact project URL.
 
-Production fingerprint: **not yet provisioned/confirmed**. Stop here until the
-maintainer provides the actual complete fingerprint. The following commands
+Production primary fingerprint (confirmed by the protected production workflow on 2026-12-29):
+
+```text
+FAE0D6E21DF14D8CE45320F166382279DC48AEA8
+```
+
+Compare this fingerprint with the maintainer's independently authenticated value before configuring clients. The following commands
 fail closed if the fingerprint is missing, different, or more than one key is
 served. Run the subsequent installation section in the same terminal.
 
@@ -67,6 +72,36 @@ sudo apt install sigamemaker siq-pack
 Subsequent ordinary `sudo apt update && sudo apt upgrade` sees promoted versions. APT's unattended-upgrades service is separate; don't assume arbitrary new origins are auto-approved for background unattended installation. APT verifies signed Release metadata and package digests ([apt-secure](https://manpages.debian.org/trixie/apt/apt-secure.8.en.html)).
 
 ### Arch / Omarchy
+
+**Quick start (one-time, no manual fingerprint entry).** The bootstrap script
+is distributed via the project's GitHub source repository, not the package
+host. It pins the documented maintainer primary fingerprint, verifies the
+downloaded public key and signed database before invoking sudo, then registers
+only the Palgogo repository with required trusted signatures. Existing
+conflicting configuration is refused, not overwritten. Review the
+[bootstrap source](arch-bootstrap.sh) first.
+
+From a trusted checkout:
+
+```bash
+bash packaging/feed/arch-bootstrap.sh --install
+```
+
+This explicitly runs the normal full system update on Omarchy (or plain Arch)
+and installs both packages. Use `--setup` to configure the repository without
+updating or installing, or `--check` to verify the public key and database
+without changing the system. Subsequently use the native Omarchy interface:
+
+```bash
+omarchy pkg add sigamemaker siq-pack
+omarchy update
+```
+
+If an Omarchy channel change replaces pacman.conf, rerun `--setup` to restore
+the single include, then run the normal update. Do not fetch a bootstrap script
+from the same host as the package key or bypass signature checks.
+
+#### Manual setup (alternative)
 
 After independently comparing the **entire** primary fingerprint, import and locally certify only that key; pacman trust is system keyring-wide, so do not import a key from an unverified source. Use the exact independently checked `$expected` from the preceding section, not just a short ID. If an existing `palgogo.conf` belongs to a different source, stop and inspect it instead of overwriting it.
 
