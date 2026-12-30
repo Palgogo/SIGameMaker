@@ -64,6 +64,33 @@ jobs:
           else
             printf 'run_tests=true\npublish=false\n' >> "$GITHUB_OUTPUT"
           fi
+  live-discovery-smoke:
+    # First-party feed PRs prove the real public cross-repository API/HTTPS
+    # discovery path with read-only permissions. Never used for publication.
+    if: github.event_name == 'pull_request' && github.repository == 'Palgogo/SIGameMaker' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pages: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Discover actual public stable pair and recheck pinned plan without secrets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          plan=$(mktemp)
+          trap 'rm -f "$plan"' EXIT
+          GITHUB_OUTPUT="$plan" python3 packaging/feed/reconcile.py discover
+          maker=$(sed -n 's/^maker_tag=//p' "$plan")
+          cli=$(sed -n 's/^cli_tag=//p' "$plan")
+          digest=$(sed -n 's/^plan_digest=//p' "$plan")
+          test -n "$maker" && test -n "$cli" && test -n "$digest"
+          python3 packaging/feed/reconcile.py discover --maker-tag "$maker" --cli-tag "$cli" --expect-plan "$digest"
+          echo "Read-only actual stable pair and approval-plan recheck passed: $maker + $cli" >> "$GITHUB_STEP_SUMMARY"
   signed-test-feed:
     needs: plan
     if: needs.plan.outputs.run_tests == 'true'

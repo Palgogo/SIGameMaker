@@ -29,7 +29,7 @@ verify_env(){
   info=$(gh api "$p")
   jq -e --argjson owner "$owner_id" --arg e "$e" --arg signing "$signing_env" --arg mode "$mode" '
     def reviewed: any(.protection_rules[]; .type=="required_reviewers" and .prevent_self_review==false and (.reviewers|length)==1 and .reviewers[0].reviewer.id==$owner);
-    def automatic: all(.protection_rules[]; .type!="required_reviewers");
+    def automatic: all(.protection_rules[]; .type=="branch_policy");
     .deployment_branch_policy.custom_branch_policies == true and
     (if $e==$signing then reviewed
      elif $mode=="automatic" then automatic

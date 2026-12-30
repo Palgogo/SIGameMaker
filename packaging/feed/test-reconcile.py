@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess as sp
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -83,6 +84,16 @@ class Discovery(unittest.TestCase):
         changed={**self.selected['siq-pack'],'assets':[dict(a,id=99) for a in self.selected['siq-pack']['assets']]}
         self.assertNotEqual(digest,plan(previous,{**self.selected,'siq-pack':changed}))
         self.assertEqual(digest,plan(previous,self.selected))
+    def test_cli_preapproval_recheck(self):
+        plan={'fingerprint':FINGERPRINT,'selected':self.selected,'previous':{'state':'1'*64,'apt_release':'2'*64}}
+        digest='3'*64
+        with patch.dict(os.environ),patch.object(reconcile,'make_plan',return_value=(plan,digest,'unchanged',NEWEST)),patch.object(reconcile.sp,'run'):
+            with patch.object(sys,'argv',['reconcile.py','discover','--expect-plan',digest]):
+                reconcile.main()
+            with patch.object(sys,'argv',['reconcile.py','discover','--expect-plan','4'*64]),self.assertRaises(feed.FeedError):
+                reconcile.main()
+            with patch.object(sys,'argv',['reconcile.py','discover','--expect-plan','unsafe']),self.assertRaises(feed.FeedError):
+                reconcile.main()
     def test_unsafe_release_assets(self):
         info=release('v2026.12.29.100',id=1,assets=[{'id':2,'name':'file.deb','digest':'sha256:'+'1'*64,'state':'uploaded','size':1}])
         for bad in [{'name':'../x'},{'name':'file-TEST-ONLY.deb'},{'digest':None},{'digest':'sha256:garbage'},{'size':feed.MAX_FILE+1},{'state':'new'}]:
