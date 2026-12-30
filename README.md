@@ -4,7 +4,9 @@
 
 **A local, self-hosted editor for SIGame quiz packs (.siq).** Build a game from several packs, edit questions on the game board, preview what players will see, and let an agent help through the Rust CLI. Drafts and media remain on your computer or private server.
 
-![Editing a question with an image, answer and host comment](docs/screenshots/question.png)
+![Two open packs, round tabs, editable game board and audience preview](docs/screenshots/workspace-board.png)
+
+[See the complete screenshot gallery](docs/demo.md) · [Watch a live CLI theme copy](docs/screenshots/cli-live-copy.gif)
 
 | Choose your tool | What it does |
 | --- | --- |
@@ -28,7 +30,7 @@ The installer verifies the pinned key and repository signature, then performs a 
 
 ### Debian / Ubuntu
 
-Follow the [signed APT setup](packaging/feed/README.md#debian--ubuntu), including the independently verified key. See the [installation and rollback instructions](packaging/linux/RELEASE.md) for portable archives and manual packages.
+First [verify the production key](packaging/feed/README.md#one-time-client-bootstrap-after-activation), then follow the [signed APT setup](packaging/feed/README.md#debian--ubuntu). See the [installation and rollback instructions](packaging/linux/RELEASE.md) for portable archives and manual packages.
 
 ### Open the editor
 
@@ -52,9 +54,7 @@ Follow the [signed APT setup](packaging/feed/README.md#debian--ubuntu), includin
 - Save optional original SIQ bytes and import diagnostics; review incompatible content before accepting an import.
 - Recover previous saved workspace revisions. Conflicting edits cannot silently overwrite a newer revision.
 
-![Editing a question with multiple answer options](docs/screenshots/options.png)
-
-The screenshots show real application UI and a demonstration pack. See the [first-pack guide](docs/getting-started.md) for the UI, CLI, export and compatibility limits.
+The [visual guide](docs/demo.md) shows the real question editor, reveal, narrow-screen layout and import review on a redistributable demonstration pack, plus a recorded live CLI copy. See the [first-pack guide](docs/getting-started.md) for the UI, CLI, export and compatibility limits.
 
 ## Edit with an agent
 

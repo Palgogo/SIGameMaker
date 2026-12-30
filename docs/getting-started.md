@@ -1,6 +1,6 @@
 # Your first pack with SIGameMaker
 
-[Home](../README.md) · [Русский обзор](../README.ru.md) · [Linux install](../packaging/feed/README.md)
+[Home](../README.md) · [Русский обзор](../README.ru.md) · [Linux install](../packaging/feed/README.md) · [Visual walkthrough](demo.md)
 
 ## 1. Start a private workspace
 

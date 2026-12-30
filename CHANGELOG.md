@@ -5,6 +5,7 @@
 - Migrate CI actions to pinned Node.js 24 runtime and retain the bundled Node 24.24.0 version.
 - Document the live signed repository and add its verified one-command Arch/Omarchy trust bootstrap (check/setup/install modes).
 - Add English/Russian onboarding, first-pack guide and current workspace roadmap. Align native port 4180, legacy port 4173 and CLI discovery instructions.
+- Capture actual workspace UI screenshots and live CLI theme-copy demonstration with a redistributable demo pack.
 
 ## 2026.12.29.100 — first stable native release
 
