@@ -31,6 +31,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends dpkg-dev zstd
           python3 --version; dpkg-deb --version | head -1; zstd --version
           python3 packaging/linux/test_build.py
+          python3 packaging/linux/test_publish_release.py
       - name: Exact source and release version
         env:
           REF: ${{ github.ref }}
@@ -129,27 +130,32 @@ jobs:
           name: sigamemaker-native-linux-x86_64
           path: dist-release/*
           if-no-files-found: error
-  draft-release:
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+  publish-stable-release:
+    # Only an explicit, newly created stable tag in the maintainer's repo;
+    # neither main pushes, PRs, preview dispatches nor forced tag updates publish.
+    if: github.repository == 'Palgogo/SIGameMaker' && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && github.event.created && !github.event.deleted && !github.event.forced
     needs: package
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    concurrency:
+      group: sigamemaker-stable-publication
+      cancel-in-progress: false
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
       - name: Download verified artifacts from this exact run
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: sigamemaker-native-linux-x86_64
           path: verified
-      - name: Create a NEW draft release only (never publish)
+      - name: Publish new stable release after exact provenance and asset checks
         env:
           GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
           TAG: ${{ github.ref_name }}
-        run: |
-          set -euo pipefail
-          [[ "$TAG" =~ ^v[0-9]{4}\.[0-9]{2}\.[0-9]{2}\.[1-9][0-9]{0,8}$ ]]
-          (cd verified && sha256sum -c SHA256SUMS)
-          python3 -c 'import json,os;assert json.load(open("verified/PROVENANCE.json"))["tag"]==os.environ["TAG"]'
-          if gh release view "$TAG" >/dev/null 2>&1; then echo "Release already exists; refusing overwrite"; exit 1; fi
-          gh release create "$TAG" --verify-tag --draft --title "SIGameMaker $TAG" --notes-file verified/RELEASE-NOTES.md verified/*
+          SOURCE_SHA: ${{ github.sha }}
+        run: python3 packaging/linux/publish-release.py --directory verified --tag "$TAG" --sha "$SOURCE_SHA"
