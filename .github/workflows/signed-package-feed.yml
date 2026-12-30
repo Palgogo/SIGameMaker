@@ -6,6 +6,9 @@ on:
   pull_request:
     branches: [main, compat/linux-release-media-reuse, compat/signed-package-feed]
     paths: ['packaging/feed/**', '.github/workflows/signed-package-feed.yml']
+  schedule:
+    # Cross-repository public release discovery, opt-in. No write token or PAT.
+    - cron: '17 * * * *'
   workflow_dispatch:
     inputs:
       publish:
@@ -13,21 +16,57 @@ on:
         type: boolean
         default: false
       maker_tag:
-        description: 'Already published stable Maker vYYYY.MM.DD.N (publish only)'
+        description: 'Optional exact stable Maker tag; both blank discovers newest'
         required: false
         type: string
       cli_tag:
-        description: 'Already published stable CLI siq-pack-vYYYY.MM.DD.N (publish only)'
+        description: 'Optional exact stable CLI tag; both blank discovers newest'
         required: false
         type: string
 permissions:
   contents: read
   actions: read
 concurrency:
-  group: ${{ github.event_name == 'workflow_dispatch' && inputs.publish && 'palgogo-production-feed' || github.run_id }}
+  group: ${{ ((github.event_name == 'workflow_dispatch' && inputs.publish) || (github.event_name == 'schedule' && vars.PACKAGE_FEED_AUTO_ENABLED == '1')) && github.ref == 'refs/heads/main' && 'palgogo-production-feed' || github.run_id }}
   cancel-in-progress: false
 jobs:
+  plan:
+    # Disabled schedules and fork schedules never enter production.
+    if: github.event_name != 'schedule' || (github.repository == 'Palgogo/SIGameMaker' && vars.PACKAGE_FEED_AUTO_ENABLED == '1')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pages: read
+    outputs:
+      run_tests: ${{ steps.plan.outputs.run_tests }}
+      publish: ${{ steps.plan.outputs.publish }}
+      maker_tag: ${{ steps.plan.outputs.maker_tag }}
+      cli_tag: ${{ steps.plan.outputs.cli_tag }}
+      plan_digest: ${{ steps.plan.outputs.plan_digest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Discover and pin exact stable release candidates (public key only)
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PUBLISH: ${{ inputs.publish }}
+          MAKER_TAG: ${{ inputs.maker_tag }}
+          CLI_TAG: ${{ inputs.cli_tag }}
+          AUTO_ENABLED: ${{ vars.PACKAGE_FEED_AUTO_ENABLED }}
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_EVENT_NAME" == schedule && "$AUTO_ENABLED" == 1 || "$GITHUB_EVENT_NAME" == workflow_dispatch && "$PUBLISH" == true ]]; then
+            [[ "$GITHUB_REPOSITORY" == Palgogo/SIGameMaker && "$GITHUB_REF" == refs/heads/main ]]
+            python3 packaging/feed/reconcile.py discover --maker-tag "$MAKER_TAG" --cli-tag "$CLI_TAG"
+          else
+            printf 'run_tests=true\npublish=false\n' >> "$GITHUB_OUTPUT"
+          fi
   signed-test-feed:
+    needs: plan
+    if: needs.plan.outputs.run_tests == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -39,6 +78,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends apt-utils dpkg-dev zstd gnupg
           python3 packaging/feed/test-feed.py
+          python3 packaging/feed/test-reconcile.py
       - name: Acquire exact reviewed artifacts or explicitly rebuild their pinned sources
         env:
           GH_TOKEN: ${{ github.token }}
@@ -124,15 +164,19 @@ jobs:
               bash /test-feed.sh "$1" /feed /test-maker.sh
             ' bash "$DISTRO"
   prepare-promotion:
-    # This job is inaccessible to push/PR, tags and dispatch on a draft branch.
-    if: github.event_name == 'workflow_dispatch' && inputs.publish && github.ref == 'refs/heads/main'
-    needs: native-feed-tests
+    # One approval at the signing boundary; no production secrets in planning/tests.
+    if: needs.plan.outputs.publish == 'true' && github.repository == 'Palgogo/SIGameMaker' && github.ref == 'refs/heads/main' && ((github.event_name == 'workflow_dispatch' && inputs.publish) || (github.event_name == 'schedule' && vars.PACKAGE_FEED_AUTO_ENABLED == '1'))
+    needs: [plan, native-feed-tests]
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     environment: package-feed-production
     permissions:
       contents: read
       pages: read
+    outputs:
+      state: ${{ steps.sign.outputs.state }}
+      release: ${{ steps.sign.outputs.release }}
+      db: ${{ steps.sign.outputs.db }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -141,10 +185,12 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends apt-utils dpkg-dev zstd gnupg
       - name: Validate published stable tags and sign one monotonic static snapshot
+        id: sign
         env:
           GH_TOKEN: ${{ github.token }}
-          MAKER_TAG: ${{ inputs.maker_tag }}
-          CLI_TAG: ${{ inputs.cli_tag }}
+          MAKER_TAG: ${{ needs.plan.outputs.maker_tag }}
+          CLI_TAG: ${{ needs.plan.outputs.cli_tag }}
+          PLAN_DIGEST: ${{ needs.plan.outputs.plan_digest }}
           PACKAGE_FEED_FINGERPRINT: ${{ vars.PACKAGE_FEED_FINGERPRINT }}
           PACKAGE_FEED_SITE: ${{ vars.PACKAGE_FEED_SITE }}
           PACKAGE_FEED_ALLOW_INITIAL: ${{ vars.PACKAGE_FEED_ALLOW_INITIAL }}
@@ -162,24 +208,57 @@ jobs:
           printf '%s\n' "$PACKAGE_FEED_SIGNING_PASSPHRASE" | gpg --batch --pinentry-mode loopback --passphrase-fd 0 --import "$GNUPGHOME/import.asc"
           rm -f "$GNUPGHOME/import.asc"; unset PACKAGE_FEED_SIGNING_KEY
           umask 022
-          python3 packaging/feed/promote.py --maker-tag "$MAKER_TAG" --cli-tag "$CLI_TAG" --fingerprint "$PACKAGE_FEED_FINGERPRINT" --output "$RUNNER_TEMP/site/palgogo"
+          python3 packaging/feed/promote.py --maker-tag "$MAKER_TAG" --cli-tag "$CLI_TAG" --fingerprint "$PACKAGE_FEED_FINGERPRINT" --expect-plan "$PLAN_DIGEST" --output "$RUNNER_TEMP/site/palgogo"
+          site="$RUNNER_TEMP/site/palgogo"
+          printf 'state=%s\nrelease=%s\ndb=%s\n' "$(sha256sum "$site/feed-state.json" | cut -d' ' -f1)" "$(sha256sum "$site/apt/dists/stable/Release" | cut -d' ' -f1)" "$(sha256sum "$site/arch/x86_64/palgogo.db" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
           printf '<!doctype html><meta charset="utf-8"><title>Palgogo package feed</title><a href="palgogo/">Signed package feed</a>\n' > "$RUNNER_TEMP/site/index.html"
           touch "$RUNNER_TEMP/site/.nojekyll"
       - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
         with:
           path: ${{ runner.temp }}/site
   deploy-promotion:
-    if: github.event_name == 'workflow_dispatch' && inputs.publish && github.ref == 'refs/heads/main'
-    needs: prepare-promotion
+    if: needs.plan.outputs.publish == 'true' && github.repository == 'Palgogo/SIGameMaker' && github.ref == 'refs/heads/main' && ((github.event_name == 'workflow_dispatch' && inputs.publish) || (github.event_name == 'schedule' && vars.PACKAGE_FEED_AUTO_ENABLED == '1'))
+    needs: [plan, prepare-promotion]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
+      contents: read
       pages: write
       id-token: write
     environment:
       name: github-pages
       url: ${{ steps.deploy.outputs.page_url }}
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Recheck the approved plan immediately before Pages deployment
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MAKER_TAG: ${{ needs.plan.outputs.maker_tag }}
+          CLI_TAG: ${{ needs.plan.outputs.cli_tag }}
+          PLAN_DIGEST: ${{ needs.plan.outputs.plan_digest }}
+        run: |
+          set -euo pipefail
+          test -n "$PLAN_DIGEST"
+          python3 packaging/feed/reconcile.py discover --maker-tag "$MAKER_TAG" --cli-tag "$CLI_TAG" --expect-plan "$PLAN_DIGEST"
       # Pages must already be manually enabled by the owner; no setup action here.
       - uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
         id: deploy
+
+  verify-promotion:
+    needs: [prepare-promotion, deploy-promotion]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Verify the deployed signed snapshot over fixed HTTPS
+        env:
+          STATE: ${{ needs.prepare-promotion.outputs.state }}
+          RELEASE: ${{ needs.prepare-promotion.outputs.release }}
+          DB: ${{ needs.prepare-promotion.outputs.db }}
+        run: python3 packaging/feed/reconcile.py verify --state "$STATE" --release "$RELEASE" --db "$DB"
