@@ -22,11 +22,27 @@ route(){
   [[ -z "$redirect" && ( $code == 404 || $code == 200 ) ]] || fail "Fixed Pages URL not direct HTTPS (HTTP $code, redirect $redirect). Do not alter another site/domain. Resolve hosting first."
   printf '%s\n' "$code"
 }
+# Signing always requires the sole owner. Pages may retain the legacy owner
+# gate during rollout, or be main-only with no reviewer after owner migration.
 verify_env(){
-  local e=$1 p="repos/$repo/environments/$1" policy
-  gh api "$p" | jq -e --argjson owner "$owner_id" '.deployment_branch_policy.custom_branch_policies == true and any(.protection_rules[]; .type=="required_reviewers" and .prevent_self_review==false and (.reviewers|length)==1 and .reviewers[0].reviewer.id==$owner)' >/dev/null || fail "Existing environment $e is not the expected sole-owner reviewed main-only environment. Inspect it manually; not modifying it."
+  local e=$1 mode=${2:-either} p="repos/$repo/environments/$1" policy info
+  info=$(gh api "$p")
+  jq -e --argjson owner "$owner_id" --arg e "$e" --arg signing "$signing_env" --arg mode "$mode" '
+    def reviewed: any(.protection_rules[]; .type=="required_reviewers" and .prevent_self_review==false and (.reviewers|length)==1 and .reviewers[0].reviewer.id==$owner);
+    def automatic: all(.protection_rules[]; .type=="branch_policy");
+    .deployment_branch_policy.custom_branch_policies == true and
+    (if $e==$signing then reviewed
+     elif $mode=="automatic" then automatic
+     else (reviewed or automatic) end)' <<<"$info" >/dev/null || fail "Unexpected environment $e policy. Inspect it manually; not modifying it."
   policy=$(gh api "$p/deployment-branch-policies")
-  jq -e '.total_count==1 and .branch_policies[0].name=="main" and .branch_policies[0].type=="branch"' <<<"$policy" >/dev/null || fail "Unexpected branch policy on $e. Inspect manually, don't replace it."
+  jq -e '.total_count==1 and .branch_policies[0].name=="main" and .branch_policies[0].type=="branch"' <<<"$policy" >/dev/null || fail "Unexpected branch policy on $e. Inspect manually, do not replace it."
+}
+enable_auto(){
+  require_owner; pages_ready; [[ $(route) == 200 ]] || fail 'Existing production site required; finish initial promotion.'
+  verify_env "$signing_env"; verify_env "$pages_env" automatic
+  [[ $(gh variable list -R "$repo" --env "$signing_env" --json name --jq '[.[].name | select(.=="PACKAGE_FEED_ALLOW_INITIAL")] | length') == 0 ]] || fail 'Remove one-time initial bootstrap variable first.'
+  gh variable set PACKAGE_FEED_AUTO_ENABLED -R "$repo" --body 1
+  printf 'Hourly stable release discovery enabled; signing approval remains required. No run dispatched.\n'
 }
 setup(){
   local names e p verified first=0
@@ -126,7 +142,8 @@ promote(){
   gh release view "$cli" -R Palgogo/SI --json isDraft,isPrerelease,tagName | jq -e --arg tag "$cli" '.tagName==$tag and (.isDraft|not) and (.isPrerelease|not)' >/dev/null || fail 'CLI release is not published stable.'
   # CI independently verifies exact release assets, timestamps, tags, package metadata and checksums before signing.
   gh workflow run signed-package-feed.yml -R "$repo" --ref main -f publish=true -f maker_tag="$maker" -f cli_tag="$cli"
-  printf 'Review and approve the two protected jobs in https://github.com/%s/actions/workflows/signed-package-feed.yml\n' "$repo"
+  printf 'Review the exact plan and approve signing in https://github.com/%s/actions/workflows/signed-package-feed.yml\n' "$repo"
+  printf 'If the legacy Pages reviewer is still configured, a second approval will be requested.\n'
 }
 case ${1:-help} in
   preflight) require_owner; gh api "repos/$repo" --jq '{full_name,private,default_branch,has_pages}' ;;
@@ -135,6 +152,7 @@ case ${1:-help} in
   create-key) create_key ;;
   upload-key) upload ;;
   promote) shift; promote "$@" ;;
+  enable-auto) enable_auto ;;
   help|-h|--help) cat <<'HELP'
 Reviewed owner helper (inspect before executing; never run untrusted curl-to-shell):
   bash owner-activate-feed.sh preflight
@@ -144,6 +162,7 @@ Reviewed owner helper (inspect before executing; never run untrusted curl-to-she
   bash owner-activate-feed.sh create-key  # interactive, trusted owner machine, offline backup
   bash owner-activate-feed.sh upload-key  # uploads signing subkey only, never primary
   bash owner-activate-feed.sh promote vYYYY.MM.DD.N siq-pack-vYYYY.MM.DD.N
+  bash owner-activate-feed.sh enable-auto # after owner removes only Pages reviewer and verifies feed
 The owner-approved fixed dedicated HTTPS route must resolve without redirect.
 Do not remove or edit the inherited blog domain. No release
 creation, DNS mutation, package installation, trust bootstrap, or automatic

@@ -10,7 +10,7 @@ SITE='https://'+HOST+'/'
 def api(path):return json.loads(sp.check_output(['gh','api',path]))
 
 
-def stable(info):return not info.get('draft') and not info.get('prerelease') and bool(info.get('published_at'))
+def stable(info):return info.get('draft') is False and info.get('prerelease') is False and bool(info.get('published_at'))
 
 
 def tag_commit(repo,tag):
@@ -87,14 +87,23 @@ def fetch_site(relative,destination,limit=1024*1024):
 
 
 def main():
-    p=argparse.ArgumentParser(description=__doc__);p.add_argument('--maker-tag',required=True);p.add_argument('--cli-tag',required=True);p.add_argument('--output',type=Path,required=True);p.add_argument('--fingerprint',required=True);args=p.parse_args()
+    p=argparse.ArgumentParser(description=__doc__);p.add_argument('--maker-tag',required=True);p.add_argument('--cli-tag',required=True);p.add_argument('--output',type=Path,required=True);p.add_argument('--fingerprint',required=True);p.add_argument('--expect-plan',required=True);args=p.parse_args()
     require(os.environ.get('PACKAGE_FEED_SITE')==SITE+'palgogo','protected environment must explicitly confirm new project Pages site')
     require(FPR.fullmatch(args.fingerprint),'invalid signing fingerprint')
+    # Compare against the exact read-only discovery evidence the owner approved.
+    from reconcile import PIN, make_plan, release_identity
+    require(args.fingerprint==PIN and SHA.fullmatch(args.expect_plan),'invalid approved production plan or fingerprint')
     verify_pages_config(api('repos/Palgogo/SIGameMaker/pages'))
     with tempfile.TemporaryDirectory() as td:
-        work=Path(td);previous=work/'feed-state.json';sig=previous.with_suffix('.json.sig')
+        work=Path(td)
+        planwork=work/'plan';planwork.mkdir()
+        plan,digest,_,_=make_plan(planwork,args.maker_tag,args.cli_tag)
+        require(digest==args.expect_plan,'approval plan changed before production signing')
+        previous=work/'feed-state.json';sig=previous.with_suffix('.json.sig')
         has_state=fetch_site('palgogo/feed-state.json',previous);has_sig=fetch_site('palgogo/feed-state.json.sig',sig)
         require(has_state==has_sig,'previous state/signature missing asymmetrically')
+        require(has_state==(plan['previous'] is not None) and (not has_state or sha(previous)==plan['previous']['state']),
+                'previous state changed after approval plan check')
         pinned=os.environ.get('PACKAGE_FEED_EXPECT_PREVIOUS','')
         if has_state:
             require(not pinned or (SHA.fullmatch(pinned) and sha(previous)==pinned),'previous state digest does not match optional protected pin')
@@ -107,6 +116,9 @@ def main():
         inputs={};retained={}
         for name,tag in [('sigamemaker',args.maker_tag),('siq-pack',args.cli_tag)]:
             directory=work/(name+'-current');current=fetch_release(name,tag,directory,True)
+            require(release_identity(name,tag)==plan['selected'][name],'release changed after approval')
+            expected_assets={a['name']:a['sha256'] for a in plan['selected'][name]['assets']}
+            require({p.name:sha(p) for p in directory.iterdir()}==expected_assets,'downloaded release differs from approved plan')
             inputs[name]=(directory,current['source_commit'],tag)
             if old:
                 prior=previous_selection(current,old['current'][name],old['retained'][name])
@@ -121,5 +133,8 @@ def main():
         require(still==has_state and (not still or sha(check)==sha(previous)),'feed state changed while preparing; promote again')
         verify_pages_config(api('repos/Palgogo/SIGameMaker/pages'))
         newest('sigamemaker',args.maker_tag);newest('siq-pack',args.cli_tag)
+        recheck=work/'plan-recheck';recheck.mkdir()
+        _,digest,_,_=make_plan(recheck,args.maker_tag,args.cli_tag)
+        require(digest==args.expect_plan,'approval plan changed during signing; do not deploy')
 
 if __name__=='__main__':main()
