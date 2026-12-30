@@ -96,12 +96,21 @@ via deliberate version selection, not automatic downgrade.
 The dedicated CD workflow builds on reviewed main/preview branch changes, manual dispatch
 (where GitHub exposes the workflow), or a matching release tag. The tag must
 be valid and point to the exact checked-out commit. Untagged builds produce
-downloadable Actions artifacts only. A matching **reviewed tag** may create
-a new **draft** GitHub Release with checksummed files after all package tests;
-it never publishes it automatically, edits tags, or overwrites a release.
-Maintainer explicitly checks the release, verifies provenance and publishes
-from GitHub UI. Workflow uses read-only permission for build/test; only
-the tag-only draft-release job has contents write. Do not tag from a dirty
+downloadable Actions artifacts only. An explicit, newly created **reviewed stable tag** in the maintainer's repository
+enables automatic publication of one new stable GitHub Release after all
+package tests. The package gate pins the actual annotated tag object and selected commit.
+The release job rechecks both against the remote and confirms that the commit
+is in the reviewed main history. Lightweight, moved or reannotated tags are
+rejected, even when reannotation keeps the same target commit.
+It validates the exact filenames, SHA-256 manifest and provenance; stages
+a new draft, verifies uploaded asset digests through GitHub's API, rechecks
+tag and version order, then publishes that exact staged release.
+It refuses any existing release (including old drafts), newer canonical tags (even unpublished), newer stable versions,
+forced tag changes or malformed data. It never edits tags or replaces release
+assets. If staging or verification fails, any draft stays unpublished for
+owner inspection; fix the issue and use a new reviewed release tag rather
+than overwriting artifacts. Workflow uses read-only permission for build/test;
+only the tag-only publication job has contents write. Do not tag from a dirty
 checkout. No deployment, service activation, or changes to the NUC occur
 from this workflow.
 
@@ -141,8 +150,10 @@ gh run list -R Palgogo/SIGameMaker --workflow linux-release.yml --branch "$tag"
 gh run watch RUN_ID -R Palgogo/SIGameMaker --exit-status
 ```
 
-The tagged job creates a **draft** release only if all package gates pass.
-Before publication, inspect its exact tag and assets:
+The explicit stable tag is the release intent; after package gates pass, the
+tagged job automatically publishes a **stable** release, with no separate
+`gh release edit` step. Existing draft releases created by an earlier workflow
+are not silently adopted. After publication, inspect its exact tag and assets:
 
 ```bash
 gh release view "$tag" -R Palgogo/SIGameMaker --json tagName,isDraft,isPrerelease,assets,targetCommitish
@@ -158,8 +169,12 @@ print("Exact stable release provenance verified:", p["version"])
 PY
 ```
 
-Review the complete asset list and provenance, and publish the draft from
-GitHub Releases only after the review. Do not use a preview or TEST-ONLY
-artifact as a stable release. The signed package feed is a separate protected
-promotion after both Maker and CLI stable releases exist; see [feed activation
-and signing](../feed/README.md). APT metadata has a 30-day Valid-Until window: refresh the same approved stable feed through the protected promotion workflow before expiration, even if neither package changed. Do not bypass repository expiry or signature checks. This refresh is a maintainer operation, not a user installation step.
+Do not use a preview or TEST-ONLY artifact as a stable release. Protect stable
+tag creation and the default branch's release workflow against unauthorized
+changes; enabling GitHub's immutable releases setting is recommended.
+The signed package feed is a separate protected promotion after both Maker
+and CLI stable releases exist; see [feed activation and signing](../feed/README.md).
+APT metadata has a 30-day Valid-Until window: refresh the same approved stable
+feed through the protected promotion workflow before expiration, even if neither
+package changed. Do not bypass repository expiry or signature checks.
+This refresh is a maintainer operation, not a user installation step.
