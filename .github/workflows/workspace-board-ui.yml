@@ -33,6 +33,7 @@ jobs:
         run: |
           if test -f self-hosted/tests/workspace-live-integration.mjs; then export LIVE_BACKEND=1; fi
           python self-hosted/tests/workspace-board.e2e.py
+          python self-hosted/tests/workspace-choice.e2e.py
       - name: Bounded cache and actual browser tab performance
         run: |
           node self-hosted/tests/workspace-tab-cache.mjs

@@ -23,11 +23,76 @@ This API extends the isolated opt-in workspace described in README. The default 
 
 Omitted dryRun means preview; only explicit false executes atomically. Use 1–128 operations and current target/source revision. IDs refer to stable editor objects, not array positions. Server serializes commits; stale target/source returns 409 and relevant current revision; a failed later operation rejects the whole batch. Successful response is full draft + changes + dryRun. Each field change gives field, beforeExists/before, afterExists/after; copy includes source/target/destination IDs and fresh mapped entity/media IDs and content hashes. Deterministic IDs match dry-run/execute on the same revisions/plan. The source draft, actual blobs, target originalImportId, legacy backup and merge workspace remain unchanged. No move/delete/implicit overwrite.
 
-Supported operations: setPack (packId; name, author, description, difficulty 0–10, language), setRound (roundId; name), setTheme (themeId; name), setQuestion (questionId), setStep (questionId/stepId), setAnswerDuration (questionId/duration), copyQuestion (sourceDraftId/sourceRevision/questionId/targetThemeId), copyTheme (sourceDraftId/sourceRevision/themeId/targetRoundId), copyRound (sourceDraftId/sourceRevision/roundId).
+Supported operations: setPack (packId; name, author, description, difficulty 0–10, language), setRound (roundId; name), setTheme (themeId; name), setQuestion (questionId), setStep (questionId/stepId), setAnswerDuration (questionId/duration), copyQuestion (sourceDraftId/sourceRevision/questionId/targetThemeId), copyTheme (sourceDraftId/sourceRevision/themeId/targetRoundId), copyRound (sourceDraftId/sourceRevision/roundId), createTheme (roundId/name), createQuestion (themeId/text plus answer fields; see below).
 
-Question fields: type, price, answer, alternatives, wrong, comment, source, cat, correctOption, answerDeviation, pointDeviation, completionMode. Text answer is literal, including newlines; alternatives/wrong can be legacy newline strings or exact arrays of strings. Unchanged legacy projection leaves imported answer boundaries/whitespace unchanged; changed string uses the editor's newline split/trim; use arrays for exact text. Numeric answer is signed 32-bit integer text; answerDeviation nonnegative integer text. Select answers set correctOption, point answers set point on the correct image. Secret cat.price uses minimum/maximum/step; old min/max aliases normalized, duplicate aliases rejected. No-question secret stays distinct; conversion that would discard scenario is rejected, and its ignored timer cannot be edited. Unsupported type conversions, automatic re-pricing, step addition/deletion/reordering, arbitrary metadata or media replacement are not implicit operations.
+Question fields: type, price, answer, alternatives, wrong, comment, source, cat, options, correctOption, answerDeviation, pointDeviation, completionMode. Text answer is literal, including newlines; alternatives/wrong can be legacy newline strings or exact arrays of strings. Unchanged legacy projection leaves imported answer boundaries/whitespace unchanged; changed string uses the editor's newline split/trim; use arrays for exact text. Numeric answer is signed 32-bit integer text; answerDeviation nonnegative integer text. Select answers can set correctOption or atomically replace options (see below); point answers set point on the correct image. Secret cat.price uses minimum/maximum/step; old min/max aliases normalized, duplicate aliases rejected. No-question secret stays distinct; conversion that would discard scenario is rejected, and its ignored timer cannot be edited. Unsupported type conversions, automatic re-pricing, step addition/deletion/reordering, arbitrary metadata or media replacement are not implicit operations.
 
 Step fields: value (text), caption (image), duration 0–35999 seconds, wait (content), placement (compatible type), point normalized x/y and positive ratio (point-target image). Existing caption/timing constraints are enforced. Dormant data and unedited metadata are retained.
+
+## Author a choice question from an empty round
+
+Use the usual apply endpoint, first creating an empty theme and taking its
+returned stable `changes[0].themeId` (preview and execution agree at the
+same revision):
+
+```json
+{"revision":7,"operations":[{"op":"createTheme","roundId":"round-id","name":"New topic"}],"dryRun":false}
+```
+
+With the committed theme ID and current revision, author a complete
+question and options in **one transaction**:
+
+```json
+{"revision":8,"operations":[{"op":"createQuestion","themeId":"theme-id","price":100,"text":"Which planet is closest to the Sun?","options":[{"label":"A","text":"Mercury"},{"label":"B","text":"Venus"},{"label":"C","text":"Earth"},{"label":"D","text":"Mars"}],"correctOption":"A","comment":"Host-only note"}],"dryRun":false}
+```
+
+`createTheme` appends an empty theme (1–150 visible name characters); until
+filled, the draft is intentionally not export-ready. `createQuestion` appends
+one ordinary question with a text clue followed by the default answer timer.
+It takes required `themeId` and nonblank `text`, plus either a nonblank
+`answer` or both `options` and `correctOption`. Optional `comment` and
+`source` are host metadata. Standard round price is required explicitly;
+interlude price defaults to the round's fixed price, final price defaults to
+zero. A final theme may contain only one question; incompatible prices fail
+instead of adjusting existing questions. The response includes the new
+`changes[].questionId`, `stepIds` (clue, timer), parent IDs and position.
+Repeated creation appends independent questions with new stable IDs; it never
+overwrites an existing cell. After creation use separate pinned operations
+to set duration, replace the clue, insert media or add a reveal.
+
+To replace a question's full ordered list, including its answer:
+
+```json
+{"revision":9,"operations":[{"op":"setQuestion","questionId":"question-id","fields":{"options":[{"label":"A","text":"Mercury"},{"label":"B","text":"Venus"},{"label":"C","text":"Earth"},{"label":"D","text":"Mars"}],"correctOption":"A"}}]}
+```
+
+- Omitted `dryRun` previews. Full replacement deliberately adds, removes,
+  reorders or renames labels; same-label metadata is retained when unambiguous,
+  renamed labels are new identities. Use `correctOption` alone to change the
+  existing right label without changing the list.
+- Two to 100 text choices, distinct nonempty texts (trimmed, NFC-normalized,
+  case-insensitive comparison). Labels are exact case-sensitive nonblank
+  strings, up to 256 UTF-16 code units, with no control characters or
+  leading/trailing whitespace. Combined option labels and text are capped at
+  1 MiB UTF-16 code units. New option text must be XML-compatible and cannot
+  contain carriage returns; literal Unicode, LF, punctuation, and spaces
+  are preserved. The selected label must exist exactly once.
+- Explicit labels use custom label mode so the browser cannot renumber them.
+  The right answer text is derived from the selected option; do not also set
+  `answer`. Text-to-select remembers the free answer like the editor. Existing
+  alternate/incorrect answer lists must be empty or explicitly cleared
+  (`alternatives:[],wrong:[]`) as part of conversion; no-question secret,
+  numeric and point questions are not implicitly converted.
+- Existing clue/reveal steps, media, question metadata and IDs stay unchanged.
+  One commit changes one revision; failed validations do not write. Undo and
+  export use the same pinned revision/history API. SIQ 5 stores the choice
+  list in `answerOptions` and a single right **label**; browser and importer
+  derive the matching text again.
+
+`tests/workspace-ops.mjs`, `tests/workspace-live-integration.mjs` and
+`tests/workspace-choice.e2e.py` cover deterministic IDs, rejected/atomic
+transactions, media preservation, history, actual live browser rendering,
+SIQ 5 XSD validation and independent browser reimport.
 
 ## Copy and provenance
 
